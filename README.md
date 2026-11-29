@@ -65,7 +65,7 @@ Beer 专注把素材整理好、把发布这一步做省事，**主稿始终由�
 | <img src="docs/screenshots/recordings.png" alt="录音" width="100%"><br>**录音**：拖进来就上传，也能贴视频或小红书链接；五步进度、播放、按类型重做摘要 | <img src="docs/screenshots/topics.png" alt="选题" width="100%"><br>**选题**：每天一份简报，一键建选题或交给 AI 讨论 |
 | <img src="docs/screenshots/articles.png" alt="文章" width="100%"><br>**文章**：状态流转、实时预览编辑、AI 帮手 | <img src="docs/screenshots/publish.png" alt="发布" width="100%"><br>**发布**：主稿和各平台版本逐行对照，确认一次就发 |
 
-四张截图是 0.1.31 的演示模式截的；GIF 是 0.1.22 录的，素材分页的卡片在 0.1.30 改过版，以截图为准。
+GIF 和四张截图都是 0.1.31 的演示模式录的。
 
 ---
 
