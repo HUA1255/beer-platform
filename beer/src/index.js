@@ -11,6 +11,7 @@ import { Config } from './config.js'
 import { submitFromPath, toolStatus, toolResult } from './modules/recordings.js'
 import { registerReminderTools } from './modules/reminders.js'
 import { registerScheduleTools } from './modules/schedule-tools.js'
+import { startDevWebUrl } from './dev-web-url.js'
 
 export const name = 'beer'
 export const inject = ['webServer', 'connection']
@@ -34,6 +35,11 @@ export function apply(ctx, config) {
       return handle(req, res)
     },
   }))
+
+  // 开发调试（数据目录里有 dev-mode 文件时）：把 DSH 网页版当前的登录链接写到 dev-web-url。
+  // 端口在 webServer 绑定后才有，startDevWebUrl 自己每秒重试；不依赖 ready 事件（插件可能在宿主就绪后才装上），
+  // 返回的停止函数交给 effect，插件卸载时停止重试。
+  ctx.effect(() => startDevWebUrl({ root: config.root, webServer: ctx.webServer, connection: ctx.connection }))
 
   // AI 工具：宿主提供 tools 服务时注册；没有这个服务（测试或精简宿主）就不注册。
   ctx.inject?.(['tools'], toolsCtx => {

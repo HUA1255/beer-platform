@@ -9,6 +9,19 @@ from pathlib import Path
 # 五步进度：上传 → 排队 → 转写 → 摘要 → 入库
 STEPS = [("upload", "上传"), ("queue", "排队"), ("transcribe", "转写"), ("summarize", "摘要"), ("store", "入库")]
 STEP_KEYS = [k for k, _ in STEPS]
+# 要先解析的链接（小红书，#64）多一步「解析」，排在「上传」之后。建记录时只有「上传」「解析」两步，
+# 解析出视频后再补上后面的步骤（resolve 返回之前不知道要走哪条流程）
+RESOLVE_STEP = ("resolve", "解析")
+# 小红书图文、混合笔记（#65）解析后补上「抓取」「读图」（Brew collect → read_images）；
+# 混合笔记还有「排队」「转写」，和抓取、读图并行
+NOTE_STEPS = [("collect", "抓取"), ("read_images", "读图")]
+ALL_STEPS = [STEPS[0], RESOLVE_STEP, *NOTE_STEPS, *STEPS[1:]]
+ALL_STEP_KEYS = [k for k, _ in ALL_STEPS]
+
+# 视频链接的文字来源选择（#67）：asr 本地转录（默认）；platform 平台字幕优先，没有字幕再本地转录
+PREFER_ASR = "asr"
+PREFER_PLATFORM = "platform"
+VIDEO_PREFERS = (PREFER_ASR, PREFER_PLATFORM)
 
 _COLUMNS = {
     "id": "TEXT PRIMARY KEY",
@@ -27,6 +40,16 @@ _COLUMNS = {
     "retryable": "INTEGER",      # 最近一次失败能否重试（1 / 0；没失败为 NULL）
     "source_url": "TEXT",        # 视频链接任务的原链接；录音为 NULL
     "source_info": "TEXT",       # BeeBox 结果里的 source（JSON）：文字来源、标题、作者、时长、原链接
+    # 视频链接的文字来源选择（#67）：asr（本地转录）/ platform（平台字幕，没有再本地转录）；
+    # 录音和升级前的旧视频记录为 NULL（按原来的「字幕优先」处理）
+    "prefer": "TEXT",
+    # Brew resolve 的结果（JSON，#64）：kind、video_url、title、author、canonical_url；只有小红书链接有
+    "resolved": "TEXT",
+    # 小红书图文、混合笔记（#65）：Brew collect 任务 id（Beer 取原图要用，入库后才删）、
+    # collect 结果（JSON：正文 desc、元数据、files）、read_images 的 material（图上文字）
+    "brew_job_id": "TEXT",
+    "collected": "TEXT",
+    "image_text": "TEXT",
     "transcript_md": "TEXT",
     "transcript_srt": "TEXT",
     "summary": "TEXT",
@@ -60,14 +83,17 @@ class Store:
     def close(self) -> None:
         self._db.close()
 
-    def create(self, rec_id: str, filename: str, original_path: Path | str, source_url: str | None = None) -> dict:
-        steps = {k: "pending" for k in STEP_KEYS} | {"upload": "done"}
+    def create(self, rec_id: str, filename: str, original_path: Path | str, source_url: str | None = None,
+               prefer: str | None = None, resolve: bool = False) -> dict:
+        """resolve=True 时只建「上传」「解析」两步，其余由 add_steps 在解析后补上。"""
+        keys = ["upload", "resolve"] if resolve else STEP_KEYS
+        steps = {k: "pending" for k in keys} | {"upload": "done"}
         now = _now()
         with self._lock:
             self._db.execute(
-                "INSERT INTO recordings (id, filename, original_path, created_at, updated_at, steps, source_url)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (rec_id, filename, str(original_path), now, now, json.dumps(steps), source_url),
+                "INSERT INTO recordings (id, filename, original_path, created_at, updated_at, steps, source_url, prefer)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (rec_id, filename, str(original_path), now, now, json.dumps(steps), source_url, prefer),
             )
         return self.get(rec_id)
 
@@ -103,6 +129,13 @@ class Store:
         with self._lock:
             self._db.execute("DELETE FROM recordings WHERE id = ?", (rec_id,))
 
+    def add_steps(self, rec_id: str, keys: list[str], **fields) -> None:
+        """补上还没有的步骤（pending），已有的不动。"""
+        steps = self.get(rec_id)["steps"]
+        for k in keys:
+            steps.setdefault(k, "pending")
+        self.update(rec_id, steps=steps, **fields)
+
     def set_step(self, rec_id: str, step: str, status: str, **fields) -> None:
         steps = self.get(rec_id)["steps"]
         steps[step] = status
@@ -111,5 +144,7 @@ class Store:
 
 def _decode(row: sqlite3.Row) -> dict:
     rec = dict(row)
-    rec["steps"] = json.loads(rec["steps"])
+    steps = json.loads(rec["steps"])
+    # 按固定顺序排好（JSON 里的顺序不可靠：后补的步骤排在最后）
+    rec["steps"] = {k: steps[k] for k in ALL_STEP_KEYS if k in steps}
     return rec

@@ -409,7 +409,7 @@ test('导入后 GET /materials 能看到新条目，类型、标签、来源都�
   assert.equal(byPath[pdf.body.entry.path].summary, '账单摘要')
   assert.equal(byPath[text.body.entry.path].type, '文字')
   assert.equal(byPath[text.body.entry.path].summary, '文字正文')
-  assert.deepEqual(list.body.types, ['录音', '视频', '链接', '图片', '文字', 'PDF', '手动'])
+  assert.deepEqual(list.body.types, ['录音', '视频', '图文', '链接', '图片', '文字', 'PDF', '手动'])
   assert.deepEqual(list.body.tags, ['AI 工具', 'Obsidian', '笔记方法', '写作', '效率', '自动化', '费用', '内容运营', '读书', '生活'])
 })
 

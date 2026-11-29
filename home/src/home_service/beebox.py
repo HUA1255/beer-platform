@@ -1,6 +1,6 @@
 """Windows 上 BeeBox 的 HTTP 客户端，只调用 `/v1` 接口。
 
-契约见 HUA1255/voice-transcription 的 openapi.json 与 ADR-0009：
+契约见 HUA1255/beebox 的 openapi.json 与 ADR-0009：
 任务只有 queued / running / succeeded / failed / cancelled 五种状态，
 细节在 stage、progress（0–1）、error_code、retryable；错误统一是 {detail, error_code, stage}。
 """
@@ -9,6 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+
+from .store import PREFER_ASR
 
 # 公开状态（ADR-0009）
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"
@@ -35,12 +37,14 @@ ERROR_HINTS = {
     "TASK_CANCELLED": "转写任务在 BeeBox 上被取消",
     "MEDIA_IMPORT_FAILED": "BeeBox 读不了这个文件",
     "INVALID_URL": "链接格式不对",
-    "UNSUPPORTED_URL": "只支持 B 站和 YouTube 的视频链接",
-    "VIDEO_LOGIN_REQUIRED": "这个视频需要登录才能看，到 BeeBox 控制台扫码登录 B 站或上传 YouTube cookie",
+    "UNSUPPORTED_URL": "BeeBox 不支持这个链接（只收 B 站、YouTube、X 单条帖子、知乎 zvideo 的视频）",
+    "DIRECT_URL_NOT_ALLOWED": "BeeBox 拒绝了这个视频直链（不是公网地址或跳转不对）",
+    "VIDEO_LOGIN_REQUIRED": "需要登录：这个视频要登录才能看，到 BeeBox 控制台扫码登录 B 站或上传 YouTube cookie",
     "VIDEO_NOT_ACCESSIBLE": "视频打不开（可能已删除、私密或有地区限制）",
     "VIDEO_SUBTITLE_UNAVAILABLE": "这个视频没有指定语言的字幕",
     "VIDEO_AUDIO_DOWNLOAD_FAILED": "视频音轨下载失败",
     "DOWNLOAD_NETWORK_ERROR": "下载视频时网络出错（连不上视频站或代理），稍后重试",
+    "DOWNLOAD_TIMEOUT": "下载视频超时，稍后重试",
     "LOCAL_TOOL_MISSING": "Windows 上的 BeeBox 找不到 ffmpeg / ffprobe，到 BeeBox 配好工具路径后重试",
     "VIDEO_PLATFORM_FAILED": "视频平台出错",
     "INTERNAL_ERROR": "BeeBox 内部出错",
@@ -52,11 +56,11 @@ def hint(code: str | None, detail: str | None = None) -> str:
     return f"{text}（{code}：{detail}）" if detail else f"{text}（{code}）"
 
 
-def check_base_url(base_url: str) -> str:
-    """基址只有一种写法：scheme://host[:port]，不带路径；所有请求都以 /v1 开头。"""
+def check_base_url(base_url: str, name: str = "HOME_BEEBOX_BASE_URL") -> str:
+    """基址只有一种写法：scheme://host[:port]，不带路径；所有请求都以 /v1 开头（BeeBox 和 Brew 都是）。"""
     parts = urlsplit(base_url.strip())
     if parts.scheme not in ("http", "https") or not parts.netloc or parts.path.strip("/") or parts.query:
-        raise ValueError(f"HOME_BEEBOX_BASE_URL 只能写成 http://<主机>:<端口>，不带路径（现在是 {base_url!r}）")
+        raise ValueError(f"{name} 只能写成 http://<主机>:<端口>，不带路径（现在是 {base_url!r}）")
     return f"{parts.scheme}://{parts.netloc}"
 
 
@@ -133,9 +137,23 @@ class BeeBoxClient:
         file_id = await self.upload_file(audio, filename)
         return (await self.create_job({"type": "file", "file_id": file_id}))["id"]
 
-    async def submit_url(self, url: str) -> str:
-        """视频链接任务（B 站、YouTube），BeeBox 优先用平台字幕。"""
-        return (await self.create_job({"type": "url", "url": url}))["id"]
+    async def submit_url(self, url: str, prefer: str | None = None) -> str:
+        """视频链接任务（B 站、YouTube）。
+
+        prefer="asr" 时带 options.prefer=asr，强制走音轨 + 语音识别（#67 的默认）；
+        否则不带 options，BeeBox 有平台字幕用字幕、没有再语音识别。
+        """
+        return (await self.create_job({"type": "url", "url": url},
+                                       {"prefer": PREFER_ASR} if prefer == PREFER_ASR else None))["id"]
+
+    async def submit_direct(self, url: str, *, title: str | None = None, author: str | None = None,
+                            platform: str | None = None, page_url: str | None = None) -> str:
+        """媒体直链任务（source.type="direct"，#64 的小红书视频）：title、author、platform、page_url
+        由 BeeBox 原样写进结果的 source。直链没有平台字幕，不带 options。"""
+        source = {"type": "direct", "url": url}
+        source |= {k: v for k, v in (("title", title), ("author", author), ("platform", platform),
+                                     ("page_url", page_url)) if v}
+        return (await self.create_job(source))["id"]
 
     async def get_job(self, job_id: str) -> dict:
         return (await self._request("GET", f"/v1/jobs/{job_id}")).json()

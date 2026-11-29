@@ -6,13 +6,17 @@
 //   GET  /api/beer/recordings/:id          转发单条录音
 //   GET  /api/beer/recordings/:id/transcript  转发文字稿和摘要（面板展开摘要用）
 //   POST /api/beer/recordings/:id/retry    转发重试
-//   DELETE /api/beer/recordings/:id        转发删除（家里只删失败的记录，NAS 原件不动），成功后清本机音频缓存
+//   DELETE /api/beer/recordings/:id        转发删除（失败或已完成的记录，NAS 原件不动），成功后把对应素材条目移到回收站、清本机音频缓存
 //   POST /api/beer/recordings/:id/summarize  转给家里 POST /resummarize，按指定类型重做摘要
 //   POST /api/beer/recordings/sync         取回 status=ready 的结果写入内容库，再向家里确认入库
 //   GET  /api/beer/machines                家里 /health 的三台机器在线状态
 //
-// 视频链接（#34）由素材导入调 submitVideo 交给家里 POST /videos，之后和录音同一套接口；
-// 家里视图里 kind 为 video。取回时写成类型「视频」的条目，来源是原链接。
+// 平台清单里的链接（#34、#64）由素材导入调 submitVideo 交给家里 POST /links，之后和录音同一套接口；
+// 家里视图里 kind 为 video。取回时写成类型「视频」的条目，来源是原链接，来源平台是平台中文名。
+// 小红书图文、混合笔记（#65）家里视图里 kind 为 note：取回时写成类型「图文」的条目，带 原文.md（正文加
+// 图上文字）和原图（经家里 GET /recordings/{id}/files/{file_id} 下载）；混合笔记另有 transcript.md / .srt。
+// 家里交回的链接（#64：error_code 为 NO_VIDEO_IN_POST 的 X 帖子）在取回时按清单以外的链接处理：抓页面写成「链接」条目（抓不到也写一条只有标题和链接的），
+// 条目带 `录音编号:`，不会重复写；家里那条失败记录留着，录音分页照常显示原因。
 //
 // 家里连不上时一律 502 home_unreachable「家里暂时连不上」，不写本地队列；
 // 家里自己的错误（如 503 ORIGINALS_UNAVAILABLE、409 NOT_FAILED）按原状态码和错误码透传。
@@ -29,8 +33,11 @@ import { Readable } from 'node:stream'
 import { HttpError, reply } from '../http/router.js'
 import { createEntry, listFolder, readNote, safeEntryName, saveNote } from './library.js'
 import { createUploadTap, dropCachedAudio } from './audio.js'
+import { moveToTrash } from './trash.js'
 import { HOME_DOWN, homeError, homeFetch, homeJson, homeUpload, readHomeBody } from '../home-client.js'
-import { localDate } from '../dates.js'
+import { localDate, localDateTime } from '../dates.js'
+import { HANDBACK_CODES } from '../link-platforms.js'
+import { importUrl } from './material-import.js'
 
 const HOME_STATUSES = new Set(['processing', 'failed', 'ready', 'stored'])
 const MATERIALS_FOLDER = '内容库/素材'
@@ -59,7 +66,7 @@ const AUDIO_TYPES = new Map([
 ])
 
 const STEP_KEYS = ['upload', 'queue', 'transcribe', 'summarize', 'store']
-const STEP_NAMES = { upload: '上传', queue: '排队', transcribe: '转写', summarize: '摘要', store: '入库' }
+const STEP_NAMES = { upload: '上传', resolve: '解析', queue: '排队', transcribe: '转写', summarize: '摘要', store: '入库' }
 const STEP_STATUS_NAMES = { pending: '待处理', running: '进行中', done: '已完成', failed: '失败' }
 const RECORDING_STATUS_NAMES = { processing: '处理中', failed: '失败', ready: '结果已就绪', stored: '已入库' }
 
@@ -67,7 +74,7 @@ export function register(router, ctx) {
   const syncState = { lastSyncAt: 0, inflight: null } // 自动取回的限流和并发去重，只在这个服务实例里有效
   router.post('/recordings', async req => upload(ctx, req))
   router.get('/recordings', async req => listRecordings(ctx, req, syncState))
-  router.get('/recordings/:id', async req => forward(ctx, 'GET', recordingPath(req)))
+  router.get('/recordings/:id', async req => forward(ctx, 'GET', recordingPath(req), { after: withTextSourceLabel }))
   router.get('/recordings/:id/transcript', async req => forward(ctx, 'GET', recordingPath(req) + '/transcript'))
   router.post('/recordings/:id/retry', async req => forward(ctx, 'POST', recordingPath(req) + '/retry'))
   router.delete('/recordings/:id', async req => deleteRecording(ctx, req.params.id))
@@ -121,14 +128,45 @@ async function upload(ctx, req) {
 }
 
 /**
- * 删除失败的录音（#30）：家里只删失败状态的记录（其他状态 409 NOT_FAILED），NAS 上的原件不动。
- * 家里删成功（204）后再清本机音频缓存；家里拒绝或连不上时缓存原样保留。
+ * 删除录音（#30、#75）：家里删失败或已完成的记录（还在处理 409 STILL_RUNNING），NAS 上的原件不动。
+ * 家里删成功（204）后，把这条录音写成的素材条目（`录音编号:` 对得上的）移到回收站，再清本机音频缓存；
+ * 家里拒绝或连不上时条目和缓存都原样保留。返回的 trashed 列出移走的条目，没取回过的为空。
  */
 async function deleteRecording(ctx, id) {
   const res = await homeFetch(ctx, 'DELETE', '/recordings/' + encodeURIComponent(id))
   if (!res.ok) throw homeError(res.status, await readHomeBody(res))
+  const trashed = []
+  for (const path of await entriesOfRecording(ctx, id)) {
+    const item = await moveToTrash(ctx, path)
+    trashed.push({ path, trashedTo: item.trashedTo })
+  }
   const cacheCleared = await dropCachedAudio(ctx, id)
-  return { deleted: true, id, cacheCleared }
+  return { deleted: true, id, cacheCleared, trashed }
+}
+
+/** 这条录音写成的所有素材条目文件夹（正常只有一个）。 */
+async function entriesOfRecording(ctx, id) {
+  const listing = await listFolder(ctx, MATERIALS_FOLDER)
+  if (!listing.exists) return []
+  const paths = []
+  for (const item of listing.entries) {
+    if (item.kind !== 'folder') continue
+    if (await recordingIdOf(ctx, item.path) === id) paths.push(item.path)
+  }
+  return paths
+}
+
+/** 读条目 index.md 开头属性里的 `录音编号:`；不是素材条目或没有这个属性时返回 null。 */
+async function recordingIdOf(ctx, folder) {
+  let note
+  try {
+    note = await readNote(ctx, `${folder}/index.md`)
+  } catch (e) {
+    if (e instanceof HttpError && (e.code === 'not_found' || e.code === 'not_markdown')) return null
+    throw e
+  }
+  const m = /^录音编号:[ \t]*(.+?)[ \t]*\r?$/m.exec(frontmatterOf(note.content))
+  return m ? m[1] : null
 }
 
 async function listRecordings(ctx, req, syncState) {
@@ -138,7 +176,18 @@ async function listRecordings(ctx, req, syncState) {
   }
   if (req.query.get('sync') === '1') await syncOnce(ctx, syncState, { throttle: true })
   const query = status === null ? '' : `?status=${encodeURIComponent(status)}`
-  return forward(ctx, 'GET', '/recordings' + query)
+  return forward(ctx, 'GET', '/recordings' + query, { after: withTextSourceLabels })
+}
+
+/** 视频记录补上 `text_source_label`（#67），面板直接显示，叫法和素材条目一致；录音原样返回。 */
+function withTextSourceLabel(rec) {
+  return isVideo(rec) ? { ...rec, text_source_label: textSourceLabel(rec.text_source, rec.prefer) } : rec
+}
+
+/** 列表里的每条视频记录都补上 `text_source_label`。 */
+function withTextSourceLabels(body) {
+  if (!Array.isArray(body?.recordings)) return body
+  return { ...body, recordings: body.recordings.map(withTextSourceLabel) }
 }
 
 const SUMMARY_TIMEOUT_MS = 5_000
@@ -164,7 +213,7 @@ export async function recordingSummary(ctx) {
       id: typeof rec.id === 'string' ? rec.id : String(rec.id ?? ''),
       filename: typeof rec.filename === 'string' ? rec.filename : '',
       title: displayName(rec),
-      kind: isVideo(rec) ? 'video' : 'recording',
+      kind: isVideo(rec) ? 'video' : isNote(rec) ? 'note' : 'recording',
       progress: progressOf(rec.progress),
       step: currentStepOf(rec.steps),
     }))
@@ -182,10 +231,41 @@ function isVideo(rec) {
   return rec?.kind === 'video'
 }
 
-/** 把 B 站 / YouTube 链接交给家里转写，返回家里的录音视图。错误按家里的状态码和错误码透传。 */
-export async function submitVideo(ctx, url) {
-  const res = await homeFetch(ctx, 'POST', '/videos', {
-    body: JSON.stringify({ url }),
+/** 小红书图文、混合笔记（#65）。 */
+function isNote(rec) {
+  return rec?.kind === 'note'
+}
+
+/** 按链接提交的（视频、笔记）：素材类型固定，摘要类型单独记在 `摘要类型:`。 */
+function hasSourceLink(rec) {
+  return isVideo(rec) || isNote(rec)
+}
+
+/** 工具回复里怎么称呼这条记录。 */
+function kindName(rec) {
+  return isVideo(rec) ? '视频' : isNote(rec) ? '图文笔记' : '录音'
+}
+
+/** 视频文字怎么来（#67）：asr 本地转录（默认），platform 平台字幕优先、没有字幕再本地转录。 */
+export const VIDEO_PREFERS = ['asr', 'platform']
+
+/** 校验并补默认值：不传（undefined / null / 空串）就是本地转录；其他非法值 400 prefer_invalid。 */
+export function videoPreferOf(value) {
+  if (value === undefined || value === null || value === '') return 'asr'
+  if (!VIDEO_PREFERS.includes(value)) {
+    throw new HttpError(400, 'prefer_invalid', 'prefer 只能是 asr（本地转录）或 platform（平台字幕）')
+  }
+  return value
+}
+
+/**
+ * 把平台清单里的链接交给家里（POST /links，#64），返回家里的录音视图。错误按家里的状态码和错误码透传。
+ * prefer 由入口用 videoPreferOf 校验好再传进来，这里总是显式带给家里，不依赖家里的默认值；
+ * 返回的视图里家里没给 prefer 时补上这次的选择。
+ */
+export async function submitVideo(ctx, url, { prefer }) {
+  const res = await homeFetch(ctx, 'POST', '/links', {
+    body: JSON.stringify({ url, prefer }),
     headers: { 'content-type': 'application/json' },
   })
   const body = await readHomeBody(res)
@@ -193,7 +273,7 @@ export async function submitVideo(ctx, url) {
   if (!body || typeof body !== 'object' || typeof body.id !== 'string' || !body.id) {
     throw new HttpError(502, 'home_bad_response', '家里返回的内容看不懂：没有任务编号，提交可能没成功，请再试一次')
   }
-  return body
+  return { ...body, prefer: body.prefer ?? prefer }
 }
 
 function progressOf(value) {
@@ -262,7 +342,39 @@ async function runSync(ctx, syncState, now) {
   const list = await homeJson(ctx, 'GET', '/recordings?status=ready')
   syncState.lastSyncAt = now.getTime()
   const recordings = Array.isArray(list?.recordings) ? list.recordings : []
-  if (!recordings.length) return { imported: [], skipped: [] }
+  const result = recordings.length ? await importReady(ctx, recordings, now) : { imported: [], skipped: [] }
+  const handedBack = await importHandedBack(ctx)
+  return handedBack.length ? { ...result, handedBack } : result
+}
+
+/**
+ * 家里交回的链接（#64）：失败记录里 error_code 是 UNSUPPORTED_NOTE_KIND / NO_VIDEO_IN_POST 的，
+ * 按清单以外的链接处理，写成「链接」条目。条目带 `录音编号:`，写过的不再写；家里的记录不动。
+ */
+async function importHandedBack(ctx) {
+  const list = await homeJson(ctx, 'GET', '/recordings?status=failed')
+  const recordings = (Array.isArray(list?.recordings) ? list.recordings : [])
+    .filter(rec => rec?.status === 'failed' && HANDBACK_CODES.includes(rec?.error_code) &&
+      typeof rec?.id === 'string' && rec.id.trim() && typeof rec?.source_url === 'string' && rec.source_url)
+  if (!recordings.length) return []
+  const known = await entriesByRecordingId(ctx)
+  const handedBack = []
+  for (const rec of recordings) {
+    const id = rec.id.trim()
+    if (known.has(id)) continue
+    // 家里的 title 在没有标题时就是原链接：这时让抓页面的标题来定
+    const title = oneLine(rec.title) && rec.title !== rec.source_url ? safeEntryName(oneLine(rec.title), '') : ''
+    const extra = { ...(oneLine(rec.platform_name) ? { 来源平台: oneLine(rec.platform_name) } : {}), 录音编号: id }
+    const entry = await importUrl(ctx, { url: rec.source_url, ...(title ? { title } : {}), type: '链接' },
+      { extra, keepOnFetchFailure: true })
+    const folder = entry.path.replace(/\/index\.md$/, '')
+    known.set(id, folder)
+    handedBack.push({ id, code: rec.error_code, path: folder })
+  }
+  return handedBack
+}
+
+async function importReady(ctx, recordings, now) {
   const known = await entriesByRecordingId(ctx)
   const imported = []
   const skipped = []
@@ -292,12 +404,20 @@ async function runSync(ctx, syncState, now) {
     }
 
     const date = localDate(now)
-    const name = isVideo(rec) ? safeEntryName(videoTitle(rec, transcript), '视频') : safeEntryName(fileStem(rec.filename), '录音')
-    const entry = await createEntry(ctx, MATERIALS_FOLDER, `${date}-${name}`, {
-      'index.md': isVideo(rec) ? videoIndexNote(rec, transcript, date) : indexNote(rec, transcript, date),
-      'transcript.md': transcriptText(transcript?.markdown),
-      'transcript.srt': transcriptText(transcript?.srt),
-    })
+    let name
+    let files
+    if (isNote(rec)) {
+      name = safeEntryName(videoTitle(rec, transcript), '图文')
+      files = await noteFiles(ctx, rec, transcript, date)
+    } else {
+      name = isVideo(rec) ? safeEntryName(videoTitle(rec, transcript), '视频') : safeEntryName(fileStem(rec.filename), '录音')
+      files = {
+        'index.md': isVideo(rec) ? videoIndexNote(rec, transcript, date) : indexNote(rec, transcript, date),
+        'transcript.md': transcriptText(transcript?.markdown),
+        'transcript.srt': transcriptText(transcript?.srt),
+      }
+    }
+    const entry = await createEntry(ctx, MATERIALS_FOLDER, `${date}-${name}`, files)
     known.set(id, entry.path)
     await confirmStored(ctx, id)
     imported.push({ id, filename: rec.filename, path: entry.path })
@@ -312,15 +432,8 @@ async function entriesByRecordingId(ctx) {
   if (!listing.exists) return known
   for (const item of listing.entries) {
     if (item.kind !== 'folder') continue
-    let note
-    try {
-      note = await readNote(ctx, `${item.path}/index.md`)
-    } catch (e) {
-      if (e instanceof HttpError && (e.code === 'not_found' || e.code === 'not_markdown')) continue
-      throw e
-    }
-    const m = /^录音编号:[ \t]*(.+?)[ \t]*\r?$/m.exec(frontmatterOf(note.content))
-    if (m && !known.has(m[1])) known.set(m[1], item.path)
+    const id = await recordingIdOf(ctx, item.path)
+    if (id && !known.has(id)) known.set(id, item.path)
   }
   return known
 }
@@ -362,8 +475,8 @@ function withNewSummary(content, view) {
   let end = lines.indexOf('---', 1)
   if (end < 0) return raw
 
-  // 视频条目的素材类型固定是「视频」，摘要类型记在 `摘要类型:`；录音条目的 `类型:` 就是摘要类型。
-  const key = isVideo(view) ? '摘要类型' : '类型'
+  // 视频、图文条目的素材类型固定（「视频」「图文」），摘要类型记在 `摘要类型:`；录音条目的 `类型:` 就是摘要类型。
+  const key = hasSourceLink(view) ? '摘要类型' : '类型'
   const type = oneLine(view?.summary_type) || oneLine(view?.type)
   if (type) {
     let found = false
@@ -411,7 +524,18 @@ function indexNote(rec, transcript, date) {
   ].join('\n')
 }
 
-const TEXT_SOURCES = { platform_manual: '平台字幕', platform_auto: '平台自动字幕', asr: '语音识别' }
+const TEXT_SOURCES = { platform_manual: '平台字幕', platform_auto: '平台自动字幕', asr: '本地转录' }
+
+/**
+ * 视频文字来源的叫法（#67），素材条目和录音列表共用。textSource 是实际来源，prefer 是当初的选择；
+ * 选了平台字幕却走了本地转录（视频没有字幕）时写明原因。旧记录 prefer 为 null，只看实际来源。
+ * 没有实际来源时返回空串；不认识的值原样返回。
+ */
+export function textSourceLabel(textSource, prefer) {
+  if (!textSource) return ''
+  if (textSource === 'asr' && prefer === 'platform') return '本地转录（没有平台字幕）'
+  return TEXT_SOURCES[textSource] ?? textSource
+}
 
 function videoTitle(rec, transcript) {
   return oneLine(transcript?.title) || oneLine(transcript?.source?.title) || oneLine(rec?.title) || '视频'
@@ -437,14 +561,119 @@ function videoIndexNote(rec, transcript, date) {
     `摘要类型: ${oneLine(transcript?.summary_type) || oneLine(rec?.summary_type) || '视频'}`,
     '状态: 待整理',
     `来源: ${url}`,
+    ...(oneLine(rec?.platform_name) ? [`来源平台: ${oneLine(rec.platform_name)}`] : []),
     ...(author ? [`作者: ${author}`] : []),
     ...(duration ? [`时长: ${duration}`] : []),
-    ...(textSource ? [`文字来源: ${TEXT_SOURCES[textSource] ?? textSource}`] : []),
+    ...(textSource ? [`文字来源: ${textSourceLabel(textSource, rec?.prefer)}`] : []),
     `录音编号: ${oneLine(rec?.id)}`,
     `日期: ${date}`,
     '---',
     '',
     summary,
+    '',
+  ].join('\n')
+}
+
+/**
+ * 小红书图文、混合笔记（#65）条目的全部文件：index.md、原文.md、原图；混合笔记另有 transcript.md / .srt。
+ * 原图经家里下载（家里转发 Brew）；某张图家里已经没有了（4xx）就跳过那张，家里连不上或出错（5xx）
+ * 整条先不写，下次取回再来。
+ */
+async function noteFiles(ctx, rec, transcript, date) {
+  const note = transcript?.note && typeof transcript.note === 'object' ? transcript.note : {}
+  const files = {
+    'index.md': noteIndexNote(rec, transcript, note, date),
+    '原文.md': originalText(rec, transcript, note),
+  }
+  if (note.kind === 'mixed' || (typeof transcript?.markdown === 'string' && transcript.markdown.trim())) {
+    files['transcript.md'] = transcriptText(transcript?.markdown)
+    files['transcript.srt'] = transcriptText(transcript?.srt)
+  }
+  const images = Array.isArray(note.files) ? note.files : []
+  for (const [i, image] of images.entries()) {
+    if (typeof image?.id !== 'string' || !image.id) continue
+    const filename = imageFilename(image, i)
+    if (files[filename] !== undefined) continue
+    const res = await homeFetch(ctx, 'GET',
+      `/recordings/${encodeURIComponent(rec.id)}/files/${encodeURIComponent(image.id)}`, { timeout: IMAGE_TIMEOUT_MS })
+    if (res.status >= 400 && res.status < 500) continue
+    if (!res.ok) throw homeError(res.status, await readHomeBody(res))
+    files[filename] = Buffer.from(await res.arrayBuffer())
+  }
+  return files
+}
+
+const IMAGE_TIMEOUT_MS = 60_000
+const IMAGE_EXTENSIONS = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif',
+  'image/heic': '.heic', 'image/avif': '.avif' }
+
+/** Brew 给的文件名（01.jpg）能用就用；不能用（含路径、保留名）就按顺序编号。 */
+function imageFilename(image, index) {
+  const name = typeof image?.filename === 'string' ? image.filename.trim() : ''
+  if (/^[\w.-]+$/.test(name) && !name.startsWith('.') && !['index.md', '原文.md'].includes(name)) return name
+  return `${String(index + 1).padStart(2, '0')}${IMAGE_EXTENSIONS[image?.content_type] ?? '.jpg'}`
+}
+
+/**
+ * 图文条目（#65）：类型固定「图文」，摘要类型单独一行（重新总结只改它）。话题存为属性，不进标签表；
+ * 互动数是抓取时的值。和视频一样带 `录音编号:`，取回去重、重新总结同步都靠它。
+ */
+function noteIndexNote(rec, transcript, note, date) {
+  const url = oneLine(transcript?.source_url) || oneLine(rec?.source_url) || oneLine(note.canonical_url) || '未知'
+  const summary = typeof transcript?.summary === 'string' && transcript.summary.trim()
+    ? transcript.summary.trim()
+    : '摘要待生成'
+  const author = oneLine(note.author) || oneLine(transcript?.source?.author) || oneLine(rec?.author)
+  const published = publishedAt(note.published_at)
+  const topics = (Array.isArray(note.tags) ? note.tags : []).map(oneLine).filter(Boolean)
+    .map(t => t.replace(/[[\],]/g, ' ').trim()).filter(Boolean)
+  const counts = note.counts && typeof note.counts === 'object' ? note.counts : {}
+  const countLines = [['点赞', 'liked'], ['收藏', 'collected'], ['评论', 'commented'], ['分享', 'shared']]
+    .filter(([, key]) => Number.isFinite(Number(counts[key])) && counts[key] !== null && counts[key] !== '')
+    .map(([label, key]) => `${label}: ${Number(counts[key])}`)
+  return [
+    '---',
+    `标题: ${videoTitle(rec, transcript)}`,
+    '类型: 图文',
+    `摘要类型: ${oneLine(transcript?.summary_type) || oneLine(rec?.summary_type) || '图文'}`,
+    '状态: 待整理',
+    `来源: ${url}`,
+    `来源平台: ${oneLine(rec?.platform_name) || '小红书'}`,
+    ...(author ? [`作者: ${author}`] : []),
+    ...(published ? [`发布时间: ${published}`] : []),
+    ...(topics.length ? [`话题: [${topics.join(', ')}]`] : []),
+    ...countLines,
+    `录音编号: ${oneLine(rec?.id)}`,
+    `日期: ${date}`,
+    '---',
+    '',
+    summary,
+    '',
+  ].join('\n')
+}
+
+/** 发布时间按本机时区写成 `2025-11-25 00:00`；看不懂就原样写。 */
+function publishedAt(value) {
+  const text = oneLine(value)
+  if (!text) return ''
+  const date = new Date(text)
+  return Number.isNaN(date.getTime()) ? text : localDateTime(date)
+}
+
+/** 原文.md：笔记正文，加上读出来的图上文字。 */
+function originalText(rec, transcript, note) {
+  const desc = typeof note.desc === 'string' ? note.desc.trim() : ''
+  const imageText = typeof transcript?.image_text === 'string' ? transcript.image_text.trim() : ''
+  return [
+    `# ${videoTitle(rec, transcript)}`,
+    '',
+    '## 正文',
+    '',
+    desc || '（笔记没有正文）',
+    '',
+    '## 图上文字',
+    '',
+    imageText || '（没有读出图上的文字）',
     '',
   ].join('\n')
 }
@@ -637,7 +866,7 @@ function statusView(view, fallbackId) {
   const error = typeof view?.error === 'string' && view.error ? view.error : null
   const errorCode = typeof view?.error_code === 'string' && view.error_code ? view.error_code : null
   const lines = [
-    `${isVideo(view) ? '视频' : '录音'} ${id}${filename ? `（${filename}）` : ''}`,
+    `${kindName(view)} ${id}${filename ? `（${filename}）` : ''}`,
     `家里状态：${recordingStatusName(status)}，进度 ${progress}%`,
     ...stepLines(view?.steps),
   ]
@@ -654,7 +883,7 @@ function transcriptView(transcript, fallbackId) {
   const markdown = typeof transcript?.markdown === 'string' ? transcript.markdown : ''
   const summary = typeof transcript?.summary === 'string' && transcript.summary.trim() ? transcript.summary.trim() : null
   const text = [
-    `${isVideo(transcript) ? '视频' : '录音'} ${id}${filename ? `（${filename}）` : ''}的转录结果：`,
+    `${kindName(transcript)} ${id}${filename ? `（${filename}）` : ''}的${isNote(transcript) ? '整理' : '转录'}结果：`,
     `摘要：${summary ?? '暂无摘要（家里还没有生成摘要）'}`,
     '',
     markdown || '（家里没有返回文字稿）',
@@ -668,7 +897,10 @@ function requireRecordingId(value) {
   return id
 }
 
-/** 五步固定按 上传 → 排队 → 转写 → 摘要 → 入库 输出，家里缺字段也给出「待处理」。 */
+/**
+ * 五步固定按 上传 → 排队 → 转写 → 摘要 → 入库 输出，家里缺字段也给出「待处理」。
+ * 要先解析的链接（小红书，#64）在「上传」后面多一步「解析」，只在家里给了这一步时出现。
+ */
 function normalizedSteps(steps) {
   const byKey = new Map()
   if (Array.isArray(steps)) {
@@ -676,7 +908,8 @@ function normalizedSteps(steps) {
       if (step && typeof step.key === 'string') byKey.set(step.key, step)
     }
   }
-  return STEP_KEYS.map(key => {
+  const keys = byKey.has('resolve') ? [STEP_KEYS[0], 'resolve', ...STEP_KEYS.slice(1)] : STEP_KEYS
+  return keys.map(key => {
     const status = typeof byKey.get(key)?.status === 'string' && byKey.get(key).status
       ? byKey.get(key).status
       : STEP_STATUS_NAMES.pending

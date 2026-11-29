@@ -21,6 +21,7 @@ import {
   deleteItem,
   durationMinutesOf,
   humanMinutes,
+  loadFreshSchedule,
   loadSchedule,
   normalizeNewItem,
   parseSchedule,
@@ -435,7 +436,8 @@ export async function listScheduleItems(ctx, { group = 'all' } = {}) {
   if (!GROUPS.includes(wanted)) {
     throw new HttpError(400, 'group_invalid', `group 只能是 ${GROUPS.join(' / ')}`)
   }
-  const view = await loadSchedule(ctx)
+  // 和首页同一个入口：先推进已结束的重复事件，已结束的事件只出现在 done 里（#60）。
+  const view = await loadFreshSchedule(ctx)
   const now = ctx.now()
   if (!view.exists) {
     return { exists: false, items: [], done: [], text: `还没有日程（${SCHEDULE_PATH}），可以在对话里说「明天下午三点面试」让我建一条。` }
@@ -450,7 +452,7 @@ export async function listScheduleItems(ctx, { group = 'all' } = {}) {
       items: [],
       done,
       text: done.length
-        ? [`已完成 ${done.length} 条（最近在前）：`, ...done.map(renderItem)].join('\n')
+        ? [`已完成 / 已结束 ${done.length} 条（最近在前）：`, ...done.map(item => renderItem(item) + (item.ended ? ' · 已结束' : ''))].join('\n')
         : '还没有已完成的日程。',
     }
   }
@@ -748,7 +750,7 @@ export function scheduleToolDefinitions(ctx) {
         '改、完成、删除之前先用它拿到编号。',
       ].join(''),
       parameters: {
-        group: { type: 'string', enum: GROUPS, description: 'all（默认）/ overdue / today / week / later / unscheduled / done' },
+        group: { type: 'string', enum: GROUPS, description: 'all（默认）/ overdue / today / week / later / unscheduled / done（含已结束的事件）' },
       },
       output: { schema: { type: 'json' }, render: renderText },
       presentCall: present('查日程'),

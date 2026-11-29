@@ -28,7 +28,8 @@ export function fakeD1() {
 }
 
 export const TOKEN = 'test-token'
-export const ENV = { REMINDER_TOKEN: TOKEN, MAIL_FROM: 'remind@example.com', MAIL_TO: 'me@example.com' }
+export const HOME_TOKEN = 'home-test-token'
+export const ENV = { REMINDER_TOKEN: TOKEN, HOME_NOTIFY_TOKEN: HOME_TOKEN, MAIL_FROM: 'remind@example.com', MAIL_TO: 'me@example.com' }
 
 /** 一个完整的服务：时钟从 start 开始，clock.advance(分钟) 往前拨；sent 记录发出的邮件。 */
 export function setup({ start = '2026-11-18T00:00:00Z', env = ENV, failTimes = 0 } = {}) {

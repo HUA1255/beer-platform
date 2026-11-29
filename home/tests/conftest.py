@@ -79,4 +79,4 @@ def wait_for(client, rec_id, predicate, timeout=5.0):
 def settled(r):
     """流水线停下：要么失败，要么摘要一步已完成。"""
     st = {s["key"]: s["status"] for s in r["steps"]}
-    return "failed" in st.values() or st["summarize"] == "done"
+    return "failed" in st.values() or st.get("summarize") == "done"

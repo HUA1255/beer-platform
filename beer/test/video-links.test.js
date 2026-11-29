@@ -1,4 +1,4 @@
-// 视频链接转录（#34）：B 站 / YouTube 链接交给家里 POST /videos，取回时写成「视频」条目。
+// 视频链接转录（#34、#64）：平台清单里的链接交给家里 POST /links，取回时写成「视频」条目。
 // 家里服务一律用 startFake 代替，只断言 Beer 的返回、库里的文件、发给假家里的请求。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -73,16 +73,25 @@ const TRANSCRIPT = {
   source: { type: 'url', url: BILI, title: '十分钟讲清 AI 工作流', author: '测试 UP 主', duration_ms: 615000, text_source: 'platform_manual' },
 }
 
+// 家里的平台清单（#64）：和 home 测试共用的那份
+const PLATFORMS = JSON.parse(await readFile(new URL('../../home/tests/fixtures/link_platforms.json', import.meta.url), 'utf8')).platforms
+
 function homeWithVideos(t, extra = {}) {
   return startFake(t, {
-    'POST /videos': (_req, body) => ({ status: 201, body: videoView({ source_url: body?.url, filename: body?.url, title: body?.url }) }),
+    'GET /links/platforms': () => ({ platforms: PLATFORMS }),
+    'POST /links': (_req, body) => ({ status: 201, body: videoView({ source_url: body?.url, filename: body?.url, title: body?.url }) }),
     ...extra,
   })
 }
 
+/** 发给家里的请求，去掉读平台清单的那一次（第一次用到时读，之后缓存）。 */
+function calls(home) {
+  return home.requests.filter(r => r.path !== '/links/platforms')
+}
+
 // ---- 提交 ----
 
-test('导入链接：B 站链接交给家里 POST /videos，返回 202 和家里的视图，库里不写条目、不抓页面', async t => {
+test('导入链接：B 站链接交给家里 POST /links，返回 202 和家里的视图，库里不写条目、不抓页面', async t => {
   const home = await homeWithVideos(t)
   let fetched = 0
   const beer = await startBeer(t, {
@@ -98,9 +107,9 @@ test('导入链接：B 站链接交给家里 POST /videos，返回 202 和家里
   assert.equal(res.body.video.id, 'vid-1')
   assert.equal(res.body.video.kind, 'video')
   assert.equal(fetched, 0, '不该去抓视频页面')
-  assert.deepEqual(home.requests.map(r => `${r.method} ${r.path}`), ['POST /videos'])
-  assert.deepEqual(home.requests[0].body, { url: BILI })
-  assert.equal(home.requests[0].headers.authorization, `Bearer ${HOME_KEY}`)
+  assert.deepEqual(home.requests.map(r => `${r.method} ${r.path}`), ['GET /links/platforms', 'POST /links'])
+  assert.deepEqual(calls(home)[0].body, { url: BILI, prefer: 'asr' }, '不指定时默认本地转录（#67）')
+  assert.equal(calls(home)[0].headers.authorization, `Bearer ${HOME_KEY}`)
   assert.deepEqual(await listFiles(beer.vault), [])
 })
 
@@ -109,7 +118,26 @@ test('导入链接：YouTube（youtu.be）也交给家里', async t => {
   const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
   const res = await beer.api('POST', '/materials/import/url', { url: 'https://youtu.be/abc123' })
   assert.equal(res.status, 202)
-  assert.deepEqual(home.requests[0].body, { url: 'https://youtu.be/abc123' })
+  assert.deepEqual(calls(home)[0].body, { url: 'https://youtu.be/abc123', prefer: 'asr' })
+})
+
+test('导入链接：prefer: "platform" 时让家里用平台字幕（#67）', async t => {
+  const home = await homeWithVideos(t)
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+  const res = await beer.api('POST', '/materials/import/url', { url: BILI, prefer: 'platform' })
+  assert.equal(res.status, 202)
+  assert.deepEqual(calls(home)[0].body, { url: BILI, prefer: 'platform' })
+})
+
+test('导入链接：prefer 不是 asr / platform 时 400 prefer_invalid，不打扰家里', async t => {
+  const home = await homeWithVideos(t)
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+  for (const prefer of ['subtitle', 1, true]) {
+    const res = await beer.api('POST', '/materials/import/url', { url: BILI, prefer })
+    assert.equal(res.status, 400)
+    assert.equal(res.body.error.code, 'prefer_invalid')
+  }
+  assert.equal(calls(home).length, 0)
 })
 
 test('导入链接：家里连不上时 502「家里暂时连不上」，不排队、库里不写东西', async t => {
@@ -123,7 +151,7 @@ test('导入链接：家里连不上时 502「家里暂时连不上」，不排�
 
 test('导入链接：家里拒绝的链接按原状态码和错误码透传', async t => {
   const home = await startFake(t, {
-    'POST /videos': () => ({ status: 400, body: { detail: '只支持 B 站和 YouTube 的视频链接', error_code: 'UNSUPPORTED_URL' } }),
+    'POST /links': () => ({ status: 400, body: { detail: '这个链接不在平台清单里', error_code: 'UNSUPPORTED_URL' } }),
   })
   const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
   const res = await beer.api('POST', '/materials/import/url', { url: BILI })
@@ -139,14 +167,37 @@ test('AI 工具：B 站链接（不填类型或填「链接」「视频」）都
     const saved = await saveMaterial(beer.context, { title: '一个视频', url: BILI, type })
     assert.equal(saved.video.id, 'vid-1')
   }
-  assert.equal(home.requests.filter(r => r.path === '/videos').length, 3)
+  assert.equal(home.requests.filter(r => r.path === '/links').length, 3)
 
   const tool = createSaveMaterialTool(config => config, beer.context)
   const text = await tool.execute({ title: '一个视频', url: BILI }, {})
-  assert.match(text, /已把视频交给家里转写/)
+  assert.match(text, /已把链接交给家里/)
   assert.match(text, /录音分页/)
   assert.match(text, /「视频」/)
   assert.deepEqual(await listFiles(beer.vault), [])
+})
+
+test('AI 工具：默认本地转录；用户要平台字幕时传 prefer: "platform"；非法值被拒（#67）', async t => {
+  const home = await homeWithVideos(t)
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+
+  await saveMaterial(beer.context, { title: '一个视频', url: BILI })
+  await saveMaterial(beer.context, { title: '一个视频', url: BILI, prefer: 'platform' })
+  assert.deepEqual(calls(home).map(r => r.body.prefer), ['asr', 'platform'])
+
+  await assert.rejects(
+    () => saveMaterial(beer.context, { title: '一个视频', url: BILI, prefer: 'subtitle' }),
+    e => e.code === 'prefer_invalid',
+  )
+  assert.equal(calls(home).length, 2)
+
+  const tool = createSaveMaterialTool(config => config, beer.context)
+  assert.deepEqual(tool.parameters.prefer.enum, ['asr', 'platform'])
+  assert.match(tool.parameters.prefer.description, /默认本地转录/)
+  assert.match(tool.parameters.prefer.description, /明确.*平台字幕/)
+  assert.match(await tool.execute({ title: '一个视频', url: BILI, prefer: 'platform' }, {}), /这次用平台字幕/)
+  assert.equal(home.requests.at(-1).body.prefer, 'platform')
+  assert.match(await tool.execute({ title: '一个视频', url: BILI }, {}), /这次走本地转录/)
 })
 
 test('AI 工具：「视频」类型配其他站的链接被拒，不打扰家里', async t => {
@@ -154,9 +205,9 @@ test('AI 工具：「视频」类型配其他站的链接被拒，不打扰家�
   const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
   await assert.rejects(
     () => saveMaterial(beer.context, { title: '别的站', url: 'https://vimeo.com/1', type: '视频' }),
-    e => e.code === 'url_invalid' && /B 站或 YouTube/.test(e.message),
+    e => e.code === 'url_invalid' && /B 站、YouTube、X、知乎、小红书/.test(e.message),
   )
-  assert.equal(home.requests.length, 0)
+  assert.equal(calls(home).length, 0)
 })
 
 test('AI 工具：家里连不上时报「家里暂时连不上」', async t => {
@@ -214,13 +265,24 @@ test('取回：视频写成「视频」条目，来源是原链接，带作者�
   assert.deepEqual(list.body.entries.map(e => [e.title, e.type, e.source]), [['十分钟讲清 AI 工作流', '视频', BILI]])
 })
 
-test('取回：语音识别出来的视频记「文字来源: 语音识别」', async t => {
-  const transcript = { ...TRANSCRIPT, source: { ...TRANSCRIPT.source, text_source: 'asr' } }
-  const home = await readyHome(t, readyVideo({ text_source: 'asr' }), transcript)
-  const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
-  await beer.api('POST', '/recordings/sync')
-  assert.match(await readFile(join(beer.vault, ENTRY, 'index.md'), 'utf8'), /^文字来源: 语音识别$/m)
-})
+// 文字来源叫法（#67）：实际来源 text_source + 当初的选择 prefer（升级前的旧记录 prefer 为 null）
+for (const [prefer, textSource, label] of [
+  ['asr', 'asr', '本地转录'],
+  [null, 'asr', '本地转录'],
+  ['platform', 'asr', '本地转录（没有平台字幕）'],
+  ['platform', 'platform_manual', '平台字幕'],
+  ['platform', 'platform_auto', '平台自动字幕'],
+  [null, 'platform_auto', '平台自动字幕'],
+]) {
+  test(`取回：prefer=${prefer}、text_source=${textSource} 的视频记「文字来源: ${label}」`, async t => {
+    const transcript = { ...TRANSCRIPT, source: { ...TRANSCRIPT.source, text_source: textSource } }
+    const home = await readyHome(t, readyVideo({ prefer, text_source: textSource }), transcript)
+    const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
+    await beer.api('POST', '/recordings/sync')
+    const index = await readFile(join(beer.vault, ENTRY, 'index.md'), 'utf8')
+    assert.equal(index.match(/^文字来源: .*$/gm)?.join('|'), `文字来源: ${label}`)
+  })
+}
 
 test('重新总结：视频条目只改「摘要类型」和正文，「类型: 视频」不变，文字稿不动', async t => {
   const original = [
@@ -267,4 +329,43 @@ test('首页：处理中的视频显示视频标题', async t => {
   const res = await beer.api('GET', '/home')
   assert.equal(res.body.recordings.processing[0].title, '十分钟讲清 AI 工作流')
   assert.equal(res.body.recordings.processing[0].kind, 'video')
+})
+
+test('录音列表：视频记录带 text_source_label，叫法同素材条目；旧记录（prefer 为 null）照常显示（#67）', async t => {
+  const home = await startFake(t, {
+    'GET /recordings': () => ({
+      recordings: [
+        readyVideo({ id: 'v-old', prefer: null, text_source: 'platform_manual' }),
+        readyVideo({ id: 'v-asr', prefer: 'asr', text_source: 'asr' }),
+        readyVideo({ id: 'v-nosub', prefer: 'platform', text_source: 'asr' }),
+        videoView({ id: 'v-running', prefer: 'asr' }),
+        { id: 'rec-1', kind: 'audio', filename: '会议.m4a', status: 'processing' },
+      ],
+    }),
+  })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+  const res = await beer.api('GET', '/recordings')
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.recordings.map(r => [r.id, r.text_source_label]), [
+    ['v-old', '平台字幕'],
+    ['v-asr', '本地转录'],
+    ['v-nosub', '本地转录（没有平台字幕）'],
+    ['v-running', ''],
+    ['rec-1', undefined],
+  ])
+  assert.equal(res.body.recordings[0].prefer, null, '家里给的其他字段原样保留')
+})
+
+test('录音详情：视频记录也带 text_source_label，和列表一致；录音不加（#67）', async t => {
+  const home = await startFake(t, {
+    'GET /recordings/vid-1': () => readyVideo({ prefer: 'platform', text_source: 'asr' }),
+    'GET /recordings/rec-1': () => ({ id: 'rec-1', kind: 'audio', filename: '会议.m4a', status: 'processing' }),
+  })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+  const video = await beer.api('GET', '/recordings/vid-1')
+  assert.equal(video.status, 200)
+  assert.equal(video.body.text_source_label, '本地转录（没有平台字幕）')
+  assert.equal(video.body.prefer, 'platform', '家里给的其他字段原样保留')
+  const audio = await beer.api('GET', '/recordings/rec-1')
+  assert.equal(audio.body.text_source_label, undefined)
 })

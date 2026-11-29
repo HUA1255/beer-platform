@@ -1,7 +1,13 @@
 // 素材导入（#12）：把链接、本地图片 / PDF、文字整理成素材条目，供面板接口和 AI 工具共用。
-//   POST /api/beer/materials/import/url { url, title?, tags?, type? }  → 201 { entry }
-//     B 站 / YouTube 视频链接（#34）不当场写条目：交给家里转写，→ 202 { video }（家里的录音视图），
-//     进度在录音分页看，转写完由录音分页的取回写成「视频」条目。家里连不上 → 502「家里暂时连不上」。
+//   POST /api/beer/materials/import/url { url, title?, tags?, type?, prefer? }  → 201 { entry }
+//     url 可以是整段分享文字（如小红书「复制链接」），取其中第一个 http(s) 链接（#64）。
+//     平台清单里的链接（#64，B 站、YouTube、X 单条帖子、知乎 zvideo、小红书）不当场写条目：
+//     交给家里 POST /links，→ 202 { video }（家里的录音视图），进度在录音分页看，转写完由录音分页的
+//     取回写成「视频」条目；小红书图文、混合笔记（#65）写成「图文」条目；家里交回的没有视频的帖子
+//     在取回时按普通链接处理（见 recordings.js）。
+//     家里连不上 → 502「家里暂时连不上」。
+//     prefer（#67）：不传就是本地转录（asr），传 platform 才用平台字幕；其他值 → 400 prefer_invalid。
+//   GET  /api/beer/links/platforms → { platforms }  当前用的平台清单（家里的，读不到时是内置副本），面板用
 //   POST /api/beer/materials/import/file { filePath, title?, type?, tags?, summary? } → 201 { entry }
 //   POST /api/beer/materials/import/text { title, content, tags?, type? } → 201 { entry }
 // 条目结构和手动素材一样：`内容库/素材/<日期>-<名称>/index.md`，开头属性至少写标题、类型、标签、
@@ -11,8 +17,9 @@ import { readFile, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { HttpError, reply } from '../http/router.js'
 import { createEntry } from './library.js'
-import { submitVideo } from './recordings.js'
+import { submitVideo, videoPreferOf } from './recordings.js'
 import { localDate } from '../dates.js'
+import { BUILTIN_PLATFORMS, firstLinkOf, linkPlatforms, matchPlatform } from '../link-platforms.js'
 import {
   MATERIALS_FOLDER,
   GUIDE_PATH,
@@ -33,8 +40,8 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 /** 视频站只保存页面标题和简介，不抓正文。 */
 const VIDEO_HOSTS = ['youtube.com', 'youtu.be', 'bilibili.com', 'b23.tv', 'vimeo.com', 'douyin.com']
 
-/** 这几个站的视频交给家里转出文字稿和摘要（#34），和家里服务 POST /videos 收的一致。 */
-const TRANSCRIBE_HOSTS = ['bilibili.com', 'b23.tv', 'youtube.com', 'youtu.be']
+/** 交给家里的平台的中文名，写进说明文字（以内置清单为准，AI 工具注册时就要用）。 */
+const PLATFORM_NAMES = BUILTIN_PLATFORMS.map(p => p.name).join('、')
 
 /** 本地文件导入支持的后缀，以及写进 `类型:` 的值。 */
 const FILE_TYPES = new Map([
@@ -51,10 +58,18 @@ export function register(router, ctx) {
   router.post('/materials/import/url', async req => {
     const body = (await req.json()) ?? {}
     const url = normalizeUrl(body.url)
-    if (isTranscribableVideo(url)) return reply(202, { video: await submitVideoLink(ctx, url) })
-    const entry = await importUrl(ctx, body)
+    if (await platformOf(ctx, url)) {
+      return reply(202, { video: await submitVideoLink(ctx, url, body.prefer) })
+    }
+    // 录音分页的链接框只收清单里的链接，其他链接不在那里当场抓（#64）
+    if (body.platformOnly === true) {
+      const names = (await linkPlatforms(ctx)).map(p => p.name).join('、')
+      throw new HttpError(400, 'url_not_platform', `这里只收这些平台的链接：${names}；其他链接在对话里让 AI 整理到素材栏`)
+    }
+    const entry = await importUrl(ctx, { ...body, url: url.toString() })
     return reply(201, { entry })
   })
+  router.get('/links/platforms', async () => ({ platforms: await linkPlatforms(ctx) }))
   router.post('/materials/import/file', async req => {
     const entry = await importFile(ctx, (await req.json()) ?? {})
     return reply(201, { entry })
@@ -70,18 +85,35 @@ export function register(router, ctx) {
  * - 视频站：只存 `og:title` / `<title>`、`og:description` / `meta description`，类型固定「链接」。
  * - 普通文章：去掉 script/style/nav/header/footer/aside，优先 `<article>`，其次 `<body>`，
  *   转成纯文本后最多留 200k 字符。
+ *
+ * options 只给内部用（不从 HTTP 请求体来）：extra 是额外写进开头属性的字段；
+ * keepOnFetchFailure 为 true 时抓页面失败也写一条只有标题和链接的条目（家里交回的链接，#64）。
  */
-export async function importUrl(ctx, body = {}) {
+export async function importUrl(ctx, body = {}, { extra = {}, keepOnFetchFailure = false } = {}) {
   const url = normalizeUrl(body.url)
-  if (body.type === '视频') throw new HttpError(400, 'url_invalid', '「视频」素材只支持 B 站和 YouTube 的视频链接')
+  if (body.type === '视频') throw new HttpError(400, 'url_invalid', `「视频」素材只支持这些平台的链接：${PLATFORM_NAMES}`)
   const tags = await assertKnownTags(ctx, body.tags ?? [])
   const video = isVideoUrl(url)
-  const html = await fetchHtml(ctx, url)
+  // 视频站规定记「链接」；普通链接允许调用方显式指定类型。
+  const type = video ? '链接' : optionalType(body.type, '链接')
+  let html
+  try {
+    html = await fetchHtml(ctx, url)
+  } catch (e) {
+    if (!keepOnFetchFailure || !(e instanceof HttpError && e.code === 'fetch_failed')) throw e
+    return writeImportedEntry(ctx, {
+      // 没抓到标题：用「域名 + 路径」，比路径最后一段（常常只是个编号）好认
+      title: optionalTitle(body.title, cleanFetchedTitle(`${url.hostname}${url.pathname}`.replace(/\/+$/, ''))),
+      type,
+      tags,
+      source: url.toString(),
+      content: `（页面没抓到：${e.message}）\n\n链接：${url.toString()}`,
+      extra,
+    })
+  }
   const meta = pageMeta(html)
   const fetchedTitle = cleanFetchedTitle(meta.title) || cleanFetchedTitle(titleFromUrl(url))
   const title = optionalTitle(body.title, fetchedTitle)
-  // 视频站规定记「链接」；普通链接允许调用方显式指定类型。
-  const type = video ? '链接' : optionalType(body.type, '链接')
   const content = video ? videoSummary(meta, url) : articleText(html) || meta.description || '（页面没有可提取的正文）'
   return writeImportedEntry(ctx, {
     title,
@@ -89,6 +121,7 @@ export async function importUrl(ctx, body = {}) {
     tags,
     source: url.toString(),
     content,
+    extra,
   })
 }
 
@@ -207,13 +240,14 @@ function importedNote({ title, type, tags, source, date, content, extra }) {
   return lines.join('\n') + '\n' + (text ? text + '\n' : '')
 }
 
-function normalizeUrl(raw) {
+/** 链接或整段分享文字 → URL：取第一个 http(s) 链接（#64）；没有就按原文解析，给出原来的错误。 */
+export function normalizeUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim()) {
     throw new HttpError(400, 'url_invalid', 'url 必须是 http 或 https 链接')
   }
   let url
   try {
-    url = new URL(raw.trim())
+    url = new URL(firstLinkOf(raw) ?? raw.trim())
   } catch {
     throw new HttpError(400, 'url_invalid', 'url 不是合法的链接')
   }
@@ -232,15 +266,19 @@ function hostIn(url, sites) {
   return sites.some(site => host === site || host.endsWith(`.${site}`))
 }
 
-/** B 站 / YouTube 的链接：交给家里转写，不在这里抓页面。 */
-export function isTranscribableVideo(url) {
-  return hostIn(url, TRANSCRIBE_HOSTS)
+/** 平台清单里的链接交给家里，不在这里抓页面；返回命中的平台，不在清单里时为 null。 */
+export async function platformOf(ctx, url) {
+  return matchPlatform(url, await linkPlatforms(ctx))
 }
 
-/** 把视频链接交给家里；连不上时直接失败（不排队），并说清楚视频没提交。 */
-async function submitVideoLink(ctx, url) {
+/**
+ * 把视频链接交给家里；连不上时直接失败（不排队），并说清楚视频没提交。
+ * prefer 是调用方原样给的值，只在这里校验、补默认值一次（#67），非法值不打扰家里。
+ */
+async function submitVideoLink(ctx, url, prefer) {
+  const normalized = videoPreferOf(prefer)
   try {
-    return await submitVideo(ctx, url.toString())
+    return await submitVideo(ctx, url.toString(), { prefer: normalized })
   } catch (e) {
     if (e instanceof HttpError && e.code === 'home_unreachable') {
       throw new HttpError(502, 'home_unreachable', '家里暂时连不上，视频没有提交；确认 Mac mini 在线后再试')
@@ -435,18 +473,19 @@ export async function saveMaterial(ctx, args = {}) {
   const type = materialTypeOf(args)
   const tags = args.tags ?? []
 
-  if (type === '视频' || (type === '链接' && isTranscribableArg(args.url))) {
-    const url = typeof args.url === 'string' && args.url.trim() ? normalizeUrl(args.url) : null
-    if (!url || !isTranscribableVideo(url)) {
-      throw new HttpError(400, 'url_invalid', '「视频」素材要提供 B 站或 YouTube 的视频链接 url')
+  const url = typeof args.url === 'string' && args.url.trim() ? urlOrNull(args.url) : null
+  const platform = url ? await platformOf(ctx, url) : null
+  if (type === '视频' || (type === '链接' && platform)) {
+    if (!platform) {
+      throw new HttpError(400, 'url_invalid', `「视频」素材要提供这些平台的链接 url：${PLATFORM_NAMES}`)
     }
-    return { video: await submitVideoLink(ctx, url) }
+    return { video: await submitVideoLink(ctx, url, args.prefer) }
   }
   if (type === '链接') {
     if (typeof args.url !== 'string' || !args.url.trim()) {
       throw new HttpError(400, 'url_invalid', '链接素材要提供 url')
     }
-    return importUrl(ctx, { url: args.url, title, tags, type: '链接' })
+    return importUrl(ctx, { url: url ? url.toString() : args.url, title, tags, type: '链接' })
   }
   if (type === '图片' || type === 'PDF') {
     if (typeof args.filePath !== 'string' || !args.filePath) {
@@ -491,23 +530,33 @@ function textOf(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function isTranscribableArg(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return false
+/** 能解析成 http(s) 链接就返回 URL（分享文字也行），否则 null（交给后面的分支报原来的错）。 */
+function urlOrNull(raw) {
   try {
-    const url = new URL(raw.trim())
-    return (url.protocol === 'http:' || url.protocol === 'https:') && isTranscribableVideo(url)
+    return normalizeUrl(raw)
   } catch {
-    return false
+    return null
   }
 }
 
 /** 视频提交后给 AI 看的文本：说清楚去哪看进度、什么时候出条目。 */
 export function formatVideoSubmission(video) {
+  const prefer = video?.prefer
+  const steps = Array.isArray(video?.steps) && video.steps.length
+    ? video.steps.map(step => step?.name).filter(Boolean).join(' → ')
+    : '提交链接 → 排队 → 转写 → 摘要 → 入库'
+  const resolving = Array.isArray(video?.steps) && video.steps.some(step => step?.key === 'resolve')
   return [
-    `已把视频交给家里转写：${video?.source_url ?? video?.title ?? ''}（编号 ${video?.id ?? '未知'}）`,
-    '进度在录音分页里看（提交链接 → 排队 → 转写 → 摘要 → 入库）；有字幕的视频直接用字幕，没有才跑语音识别。',
+    `已把链接交给家里：${video?.source_url ?? video?.title ?? ''}（${video?.platform_name ?? '视频'}，编号 ${video?.id ?? '未知'}）`,
+    `进度在录音分页里看（${steps}${resolving ? '；解析出笔记类型后再补上后面的步骤' : ''}）；${prefer === 'platform'
+      ? '这次用平台字幕，视频没有字幕会自动改走本地转录。'
+      : '这次走本地转录（用户明确要平台字幕时才传 prefer: "platform"）。'}`,
     '转写完会发邮件通知，录音分页取回后在素材栏出现一条类型为「视频」的条目，带摘要和全文。',
-    '视频条目的标题用视频本身的标题，不带标签；需要标签的话等条目出来后再补。',
+    '小红书图文笔记（包括实况图、带视频的混合笔记）由家里抓正文和原图、读图上的文字、生成摘要'
+      + '（解析 → 抓取 → 读图 → 摘要 → 入库，混合笔记还并行转写视频），完成后发邮件，'
+      + '取回后在素材栏出现一条类型为「图文」的条目，带摘要、原文（正文加图上文字）和原图。',
+    '如果是没有视频的 X 帖子，家里会交回来，录音分页取回时自动按普通链接存成「链接」条目。',
+    '视频、图文条目的标题用原标题，不带标签；需要标签的话等条目出来后再补（小红书话题存在属性「话题」里，不进标签表）。',
   ].join('\n')
 }
 
@@ -534,7 +583,14 @@ export function createSaveMaterialTool(defineTool, ctx) {
       '把用户丢进对话的链接、图片、PDF 或文字整理成一条素材，写进 Obsidian 库的 内容库/素材/。',
       `写之前必须先读 ${GUIDE_PATH} 里的条目格式和类型说明，再读 ${TAGS_PATH}；`,
       '标签只能从标签表里选，表里没有的标签会被拒绝，需要新标签时先让用户改标签表。',
-      '文章链接抓正文；B 站和 YouTube 的视频链接交给家里转出文字稿和摘要（几分钟后在素材栏出现「视频」条目），',
+      '文章链接抓正文；这些平台的链接交给家里转出文字稿和摘要（几分钟后在素材栏出现「视频」或「图文」条目）：',
+      'B 站、YouTube 的视频，X 的单条帖子（x.com / twitter.com 的 /<用户>/status/<id>），',
+      '知乎视频（zhihu.com/zvideo/<id>），小红书笔记（xiaohongshu.com、rednote.com、xhslink.com、xhslink.cn）。',
+      '用户粘贴小红书「复制链接」的整段分享文字时，url 直接传整段文字，会自动取出里面的链接。',
+      '小红书图文笔记（包括实况图和带视频的混合笔记）由家里抓正文、原图和图上文字，写成「图文」条目；',
+      '没有视频的 X 帖子由家里交回，自动按普通链接存成「链接」条目；',
+      '知乎文章、知乎回答、X 主页不交给家里，照普通链接抓正文。',
+      '视频默认本地转录，用户明确说要用平台字幕时才传 prefer: "platform"（只对 B 站、YouTube 有用）；',
       '其他视频站只存页面标题和简介。',
     ].join(''),
     parameters: {
@@ -542,14 +598,20 @@ export function createSaveMaterialTool(defineTool, ctx) {
       type: {
         type: 'string',
         enum: ['链接', '视频', '图片', 'PDF', '文字', '手动'],
-        description: '素材类型；不填时按 url / filePath / content 推断。B 站、YouTube 链接按「视频」处理',
+        description: `素材类型；不填时按 url / filePath / content 推断。${PLATFORM_NAMES}的链接交给家里，按「视频」处理`,
       },
       tags: {
         type: 'array',
         items: { type: 'string' },
         description: '标签数组，可以为空；每个标签都必须在 内容库/素材/标签表.md 里',
       },
-      url: { type: 'string', description: '链接来源；type 为「链接」「视频」或只给 url 时用' },
+      url: { type: 'string', description: '链接来源，也可以是含链接的整段分享文字；type 为「链接」「视频」或只给 url 时用' },
+      prefer: {
+        type: 'string',
+        enum: ['asr', 'platform'],
+        description: 'B 站、YouTube 视频的文字怎么来。不填就是默认本地转录（asr）；'
+          + '只有用户明确要平台字幕（如「用字幕」「走平台字幕」）时才传 platform，视频没有字幕会自动改走本地转录',
+      },
       filePath: { type: 'string', description: '本地图片或 PDF 的绝对路径；type 为「图片」「PDF」时用' },
       content: { type: 'string', description: '文字正文；type 为「文字」时用' },
       summary: { type: 'string', description: '摘要；图片、PDF 识别文字后的摘要，或文字素材的正文' },

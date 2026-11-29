@@ -209,7 +209,7 @@ test('并发合并：目标行在 Obsidian 里被删掉时明确报错，不写�
   assert.equal(await readFile(join(beer.vault, SCHEDULE), 'utf8'), edited)
 })
 
-test('有具体时刻的事项：过了结束时间变灰、留在今天组，不算逾期；快到时给「还有 N 分钟」', async t => {
+test('有具体时刻的事项：过了结束时间离开今天组、进已完成，不算逾期；快到时给「还有 N 分钟」', async t => {
   let now = new Date('2026-11-12T13:30:00')
   const beer = await startBeer(t, {
     vault: {
@@ -230,22 +230,32 @@ test('有具体时刻的事项：过了结束时间变灰、留在今天组，�
   assert.equal(soon.overdue, false)
   assert.equal(soon.startsInMinutes, 30)
 
-  const yesterday = before.items.find(item => item.id === 'yesterday')
-  assert.equal(yesterday.group, 'today')
+  // #60：昨天的事件已结束，不在 items / 任何分组里，只在 done 里，带「已结束」。
+  assert.equal(before.items.some(item => item.id === 'yesterday'), false)
+  const yesterday = before.done.find(item => item.id === 'yesterday')
+  assert.equal(yesterday.group, null)
   assert.equal(yesterday.past, true)
-  assert.equal(yesterday.gray, true)
+  assert.equal(yesterday.ended, true)
+  assert.equal(yesterday.endedAt, '2026-11-11 15:00')
+  assert.equal(yesterday.done, false)
   assert.equal(yesterday.overdue, false)
+  assert.equal(before.summary.today, 1)
 
-  // 过了 15:00：变灰、沉到本组下面，仍不算逾期。
+  // 过了 15:00：今天这条也立即离开「今天」，仍不算逾期；done 按结束时间倒序。
   now = new Date('2026-11-12T15:30:00')
   const after = (await beer.api('GET', '/schedule')).body
-  const past = after.items.find(item => item.id === 'soon')
+  assert.equal(after.items.some(item => item.id === 'soon'), false)
+  const past = after.done.find(item => item.id === 'soon')
   assert.equal(past.past, true)
   assert.equal(past.gray, true)
+  assert.equal(past.ended, true)
   assert.equal(past.overdue, false)
   assert.equal(past.startsInMinutes, null)
   assert.equal(after.summary.overdue, 1, '只有截止日过期的那条算逾期')
-  assert.deepEqual(after.groups.find(group => group.key === 'today').items.map(item => item.id), ['yesterday', 'soon'])
+  assert.equal(after.summary.today, 0)
+  assert.deepEqual(after.groups.find(group => group.key === 'today').items.map(item => item.id), [])
+  assert.deepEqual(after.done.map(item => item.id), ['soon', 'yesterday'])
+  // 文件不改（普通事件不写回）。
 })
 
 test('新建日程：写进库根 日程.md，Beer 字段在 Tasks 字段前面，id 稳定', async t => {
@@ -338,7 +348,7 @@ test('重复规则和子步骤：解析 🔁 / ⏱ / ⏳，子步骤不下沉成
   ))
 })
 
-test('只写开始时刻的事项按 1 小时算结束：10:30 时 09:00 的那条已变灰、不算逾期', async t => {
+test('只写开始时刻的事项按 1 小时算结束：10:30 时 09:00 的那条已结束、不算逾期', async t => {
   const beer = await startBeer(t, {
     vault: {
       [SCHEDULE]: lines(
@@ -348,14 +358,18 @@ test('只写开始时刻的事项按 1 小时算结束：10:30 时 09:00 的那�
     now: () => new Date('2026-11-12T10:30:00'),
   })
 
-  const item = (await beer.api('GET', '/schedule')).body.items[0]
+  const body = (await beer.api('GET', '/schedule')).body
+  assert.equal(body.items.length, 0)
+  const item = body.done[0]
 
   assert.equal(item.kind, 'event')
   assert.equal(item.endTime, null)
   assert.equal(item.past, true)
   assert.equal(item.gray, true)
+  assert.equal(item.ended, true)
+  assert.equal(item.endedAt, '2026-11-12 10:00')
   assert.equal(item.overdue, false)
-  assert.equal(item.group, 'today')
+  assert.equal(item.group, null)
   assert.equal(item.when.label, '09:00')
 })
 

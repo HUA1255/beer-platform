@@ -44,12 +44,16 @@
 // - 读不懂的行（不是 `- [ ]` / `- [x]`）原样留在文件里，任何写操作只改目标行和它的缩进子步骤。
 // - 写入沿用 library.saveNote 的版本检查；版本对不上时重新读、按行合并（按 id 找到目标行再改），
 //   连续几次都合并不了才回 409 schedule_merge_conflict，绝不直接覆盖。
-// - 有具体时刻的事项是「event」：过了结束时间变灰（past）、不算逾期、不需要勾选。
+// - 有具体时刻的事项是「event」：不算逾期、不需要勾选。过了结束时间（past / ended，#60）就离开
+//   「今天」等分组，不计入任何未完成数字，和已完成的事项一起出现在 done 里（按结束时间倒序）；
+//   普通事件不写回 日程.md（Obsidian 里仍是 - [ ]），每次读取按时间实时判断。
+// - 重复事件（🔁）结束后由 rollOverEndedRecurring 自动写回：旧的标完成（✅ 写事件当天），
+//   紧跟其后写入下一条；错过多次只补一条，直接跳到还没结束的最近一次；新一条沿用 remind 偏好并建提醒。
 // - 状态、分组、逾期和「还有 N 分钟」都按本机时区算。
 import { createHash, randomBytes } from 'node:crypto'
 import { HttpError, reply } from '../http/router.js'
 import { createNote, readNote, saveNote } from './library.js'
-import { localDate } from '../dates.js'
+import { localDate, localDateTime } from '../dates.js'
 import {
   GROUP_LABELS,
   WEEKDAY_NAMES,
@@ -143,7 +147,7 @@ export function register(router, ctx) {
 
 /** 首页只需要数字，不解析全部记录时也走这里，保证两处口径一致。 */
 export async function scheduleSummary(ctx) {
-  const file = await loadSchedule(ctx)
+  const file = await loadFreshSchedule(ctx)
   return {
     path: SCHEDULE_PATH,
     exists: file.exists,
@@ -152,7 +156,7 @@ export async function scheduleSummary(ctx) {
 }
 
 async function readScheduleView(ctx, monthQuery) {
-  const file = await loadSchedule(ctx)
+  const file = await loadFreshSchedule(ctx)
   const month = calendarMonthTarget(monthQuery, file.today)
   return {
     path: SCHEDULE_PATH,
@@ -165,8 +169,23 @@ async function readScheduleView(ctx, monthQuery) {
     items: file.items,
     done: file.done,
     groups: file.groups,
-    calendar: calendarMonth(file.items, month.year, month.month, file.today),
+    // 已结束的事件不在 items 里，但月历照常在它那天画橘点（月历是日期索引，不是待办清单）。
+    calendar: calendarMonth([...file.items, ...file.ended], month.year, month.month, file.today),
   }
+}
+
+/**
+ * 读日程前先把已结束的重复事件推进到下一次（#60），再按最新文件出视图。
+ * 首页、GET /schedule 和 AI「查日程」都走这里，保证三处口径一致。
+ * 推进失败（文件正被反复修改、磁盘错误）不影响读取：这次照常按时间判断，下次读取再试。
+ */
+export async function loadFreshSchedule(ctx) {
+  try {
+    await rollOverEndedRecurring(ctx)
+  } catch (e) {
+    console.error(`重复日程没能推进到下一次：${e?.message ?? e}`)
+  }
+  return loadSchedule(ctx)
 }
 
 /**
@@ -203,21 +222,30 @@ function buildView(parsed, now) {
   const active = []
   const entries = []
   const done = []
+  const ended = []
   for (const item of parsed.items) {
     const rec = describeItem(item, clock)
     if (rec.done) {
       done.push(rec)
       continue
     }
-    active.push(rec)
-    entries.push(rec)
     // 子步骤排了计划日 / 截止日时单独出现在对应分组（父事项仍显示进度）；
     // 没排期的子步骤只在父事项下面显示，不单独占一条。
-    collectDatedSubtasks(item, clock, entries)
+    // 父事件已结束时，它还没做完、单独排了日期的步骤照常出现。
+    collectDatedSubtasks(item, clock, entries, ended)
+    if (rec.ended) {
+      ended.push(rec)
+      continue
+    }
+    active.push(rec)
+    entries.push(rec)
   }
   active.sort(compareItems)
   entries.sort(compareItems)
-  done.sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? '') || compareItems(a, b))
+  ended.sort(compareFinished)
+  // 「已完成」：勾完的事项和已结束的事件放在一起，按完成日 / 结束时间倒序。
+  done.push(...ended)
+  done.sort(compareFinished)
 
   const groups = ['overdue', 'today', 'week', 'later', 'unscheduled'].map(key => ({
     key,
@@ -246,19 +274,27 @@ function buildView(parsed, now) {
     dueThisWeek: entries.filter(item => item.due && item.due > today && item.due <= weekEnd).length,
     unscheduled: unscheduled.count,
   }
-  return { today, weekEnd, summary, items: active, entries, done: done.slice(0, DONE_LIMIT), groups }
+  return { today, weekEnd, summary, items: active, entries, ended, done: done.slice(0, DONE_LIMIT), groups }
 }
 
-/** 收集排了计划日 / 截止日的未完成子步骤（含更深层的子步骤），放进分组列表。 */
-function collectDatedSubtasks(item, clock, out) {
+/** 收集排了计划日 / 截止日的未完成子步骤（含更深层的子步骤），放进分组列表；已结束的事件步骤另放。 */
+function collectDatedSubtasks(item, clock, out, ended) {
   for (let index = 0; index < item.subtasks.length; index++) {
     const child = item.subtasks[index]
     if (child.done) continue
     if (child.scheduled || child.due) {
-      out.push(describeItem(child, clock, { parent: item, index, count: item.subtasks.length }))
+      const rec = describeItem(child, clock, { parent: item, index, count: item.subtasks.length })
+      ;(rec.ended ? ended : out).push(rec)
     }
-    collectDatedSubtasks(child, clock, out)
+    collectDatedSubtasks(child, clock, out, ended)
   }
+}
+
+/** 已完成 / 已结束的倒序：完成日（YYYY-MM-DD）和结束时刻（YYYY-MM-DD HH:MM）按文本比较即可。 */
+function compareFinished(a, b) {
+  const finishedA = a.endedAt ?? a.completedAt ?? ''
+  const finishedB = b.endedAt ?? b.completedAt ?? ''
+  return finishedB.localeCompare(finishedA) || compareItems(a, b)
 }
 
 function estimateMinutesOf(item) {
@@ -830,8 +866,10 @@ function describeItem(item, { now, today, weekEnd }, context = null) {
   const event = Boolean(item.time)
   const { start, end } = eventTimes(item)
   const past = event && end != null && end.getTime() < now.getTime()
+  const ended = past && !item.done
   const overdue = isOverdueItem(item, today)
-  const group = item.done ? null : groupOf(item, { today, weekEnd, event, past })
+  // 已结束的事件不进任何分组（#60），只出现在 done 里。
+  const group = item.done || ended ? null : groupOf(item, { today, weekEnd })
   const startsInMinutes = event && !past && start && start.getTime() > now.getTime()
     ? Math.ceil((start.getTime() - now.getTime()) / 60000)
     : null
@@ -875,6 +913,8 @@ function describeItem(item, { now, today, weekEnd }, context = null) {
     overdue,
     past,
     gray: past,
+    ended,
+    endedAt: ended ? localDateTime(end) : null,
     startsInMinutes: startsInMinutes != null && startsInMinutes <= SOON_MINUTES ? startsInMinutes : null,
     when,
     deadline,
@@ -888,16 +928,15 @@ function describeItem(item, { now, today, weekEnd }, context = null) {
   }
 }
 
-function groupOf(item, { today, weekEnd, event, past }) {
+function groupOf(item, { today, weekEnd }) {
   const planned = item.scheduled ?? item.due
   if (!planned) return 'unscheduled'
-  // 有具体时刻的事：过去的不算逾期，留在「今天」最下面变灰。
-  if (event && past) return 'today'
   if (item.scheduled) {
     if (item.scheduled <= today) return 'today' // 计划日过了没做完，仍在「今天」，不算逾期
     return item.scheduled <= weekEnd ? 'week' : 'later'
   }
-  if (item.due < today) return event ? 'today' : 'overdue'
+  // 还没结束的事件（比如昨晚开始、跨零点到今天）留在「今天」，不算逾期。
+  if (item.due < today) return item.time ? 'today' : 'overdue'
   if (item.due === today) return 'today'
   return item.due <= weekEnd ? 'week' : 'later'
 }
@@ -1168,6 +1207,80 @@ async function deleteSubtask(ctx, id, baseVersion) {
 }
 
 /**
+ * 已结束的重复事件自动进入下一次（#60）：事件没有勾选框，不这样做的话它会停在旧日期，
+ * 后面的日程和提醒都不会出现。
+ * - 只处理带具体时刻、规则读得懂、还没勾完成、已经过了结束时间的事项（含子步骤）；
+ * - 旧的写成 - [x]，✅ 写事件当天；紧跟其后写入下一条；
+ * - 错过多次只补一条：从下一次起一直往后推，直到第一条还没结束的；
+ * - 新一条沿用 remind 偏好（不复制提醒编号），保存后按偏好建云端提醒并写回编号；
+ *   提醒没建成只记日志，面板上那条照常显示「提醒没建成」（和新建日程一致）。
+ * 没有要推进的事件时不写文件。返回推进了哪些：[{ id, title, next: { id, due, scheduled } }]。
+ */
+export async function rollOverEndedRecurring(ctx) {
+  const now = ctx.now()
+  const peek = await loadRawSchedule(ctx)
+  if (!peek.exists || !endedRecurring(peek.parsed, now).length) return []
+
+  let generated = []
+  try {
+    await mergeIntoLatest(ctx, null, (file) => {
+      const targets = endedRecurring(file.parsed, now)
+      if (!targets.length) throw NOTHING_TO_ROLL
+      const used = usedIds(file.parsed)
+      const lines = [...file.parsed.lines]
+      generated = []
+      // 从下往上处理：在后面插行不会挪动前面目标的 lineIndex。
+      for (const target of [...targets].sort((a, b) => b.lineIndex - a.lineIndex)) {
+        const finished = cloneItem(target)
+        finished.done = true
+        finished.completedAt = target.scheduled ?? target.due
+        lines[target.lineIndex] = serializeItem(finished)
+        const following = nextRecurringItem(target, file.parsed, { used, keepRemind: true, after: now })
+        if (following) {
+          lines.splice(deleteEnd(lines, target), 0, serializeItem(following))
+          generated.unshift({ id: target.id, title: target.title, next: following })
+        } else {
+          generated.unshift({ id: target.id, title: target.title, next: null })
+        }
+      }
+      return { content: lines.join(file.parsed.eol), value: {} }
+    }, { action: '推进重复日程' })
+  } catch (e) {
+    if (e === NOTHING_TO_ROLL) return []
+    throw e
+  }
+
+  for (const entry of generated) {
+    const next = entry.next
+    if (!next?.time || !next.remind || next.remind === 'off') continue
+    const sync = await createItemReminders(ctx, next)
+    if (sync.error) console.error(`重复日程「${next.title}」的下一次${sync.error}`)
+    if (!sync.ids.length) continue
+    try {
+      await persistReminderIds(ctx, next.id, sync.ids)
+    } catch (e) {
+      console.error(`重复日程「${next.title}」的提醒建好了，但编号没写回日程：${e?.message ?? e}`)
+    }
+  }
+  return generated.map(({ id, title, next }) => ({
+    id,
+    title,
+    next: next ? { id: next.id, due: next.due, scheduled: next.scheduled } : null,
+  }))
+}
+
+const NOTHING_TO_ROLL = Symbol('nothing-to-roll')
+
+function endedRecurring(parsed, now) {
+  return flattenItems(parsed.items).filter(item => {
+    if (item.done || !item.time || !item.recurrence) return false
+    if (!parseRecurrence(item.recurrence)?.supported) return false
+    const { end } = eventTimes(item)
+    return end != null && end.getTime() < now.getTime()
+  })
+}
+
+/**
  * 生成重复事项的下一条（不写文件）：
  * - 参考日期取 📅 到期日，没有就取 ⏳ 计划日；按规则算出下一次同类日期；
  * - ⏳ 和参考日保持原来的相对天数（和 Tasks 一致），所以两个日期一起平移；
@@ -1175,17 +1288,32 @@ async function deleteSubtask(ctx, id, baseVersion) {
  * - 换一个新 id；不复制提醒编号（#56 再决定新一条要不要提醒）；
  * - 规则读不懂或没有任何日期时不生成。
  */
-function nextRecurringItem(item, parsed) {
+function nextRecurringItem(item, parsed, { used = usedIds(parsed), keepRemind = false, after = null } = {}) {
   const rule = parseRecurrence(item.recurrence)
   if (!rule?.supported) return null
   const reference = item.due ?? item.scheduled
   if (!reference) return null
-  const nextReference = nextOccurrence(rule, reference)
+  let nextReference = nextOccurrence(rule, reference)
   if (!nextReference) return null
+  // after：自动推进（#60）时跳过已经错过的几次，直接到第一条还没结束的。
+  if (after) {
+    for (let guard = 0; guard < 5000; guard++) {
+      const offset = daysBetween(reference, nextReference)
+      const { end } = eventTimes({
+        ...item,
+        due: item.due ? nextReference : null,
+        scheduled: shiftedDate(item.scheduled, offset),
+      })
+      if (!end || end.getTime() >= after.getTime()) break
+      const further = nextOccurrence(rule, nextReference)
+      if (!further) return null
+      nextReference = further
+    }
+  }
 
   const offsetDays = daysBetween(reference, nextReference)
   const next = cloneItem(item)
-  next.id = takeId(usedIds(parsed), null)
+  next.id = takeId(used, null)
   next.done = false
   next.completedAt = null
   next.due = item.due ? nextReference : null
@@ -1193,7 +1321,8 @@ function nextRecurringItem(item, parsed) {
   // #51：新一条不复制提醒编号；#56 加入 reminderIds 后，cloneItem 会连它一起带上，
   // 否则 serializeBeerFields 会把旧编号写回去。提醒偏好一起清掉，避免新一条
   // 因为「有偏好、没编号」被显示成「提醒没建成」——生成的事项要提醒需再手动设置。
-  next.remind = null
+  // 自动推进（#60）沿用原来的提醒偏好，由调用方保存后再建提醒、写回编号。
+  if (!keepRemind) next.remind = null
   next.reminderIds = []
   next.reminderId = null
   next.beerFields = recurrenceBeerFields(item, next.id)
