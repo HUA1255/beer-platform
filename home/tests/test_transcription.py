@@ -408,16 +408,28 @@ def test_delete_missing_recording_is_404(client):
     assert r.json()["error_code"] == "NOT_FOUND"
 
 
-def test_delete_rejected_unless_failed(client, fake_beebox):
-    done = upload(client)
-    wait_for(client, done, settled)
-    r = client.delete(f"/recordings/{done}", headers=AUTH)
-    assert r.status_code == 409
-    assert r.json()["error_code"] == "NOT_FAILED"
+def test_delete_finished_recording(client, fake_beebox):
+    """已完成（ready，等 Beer 取回）和已入库（stored）的录音都能删（#75），BeeBox 任务一起清。"""
+    ready = upload(client)
+    wait_for(client, ready, settled)
+    assert client.get(f"/recordings/{ready}", headers=AUTH).json()["status"] == "ready"
+    assert client.delete(f"/recordings/{ready}", headers=AUTH).status_code == 204
+    assert client.get(f"/recordings/{ready}", headers=AUTH).status_code == 404
 
+    stored = upload(client)
+    wait_for(client, stored, settled)
+    client.post(f"/recordings/{stored}/stored", headers=AUTH)
+    assert client.get(f"/recordings/{stored}", headers=AUTH).json()["status"] == "stored"
+    assert client.delete(f"/recordings/{stored}", headers=AUTH).status_code == 204
+    assert client.get(f"/recordings/{stored}", headers=AUTH).status_code == 404
+
+
+def test_delete_rejected_while_processing(client, fake_beebox):
     fake_beebox.hold = True
     running = upload(client)
-    assert client.delete(f"/recordings/{running}", headers=AUTH).status_code == 409
+    r = client.delete(f"/recordings/{running}", headers=AUTH)
+    assert r.status_code == 409
+    assert r.json()["error_code"] == "STILL_RUNNING"
     assert client.get(f"/recordings/{running}", headers=AUTH).status_code == 200
 
 

@@ -189,6 +189,43 @@ window.__ModuleLoader__.load({
 .beer-matcard:hover{border-color:var(--accent);box-shadow:0 1px 6px rgba(0,0,0,.04)}
 .beer-matcard-hd{display:flex;gap:6px;align-items:flex-start;min-width:0}
 .beer-matcard-hd b{font-size:14px;line-height:1.4;flex:1;min-width:0;overflow-wrap:anywhere}
+/* 素材分页的卡片（#79）：外框是 .beer-mcell；上半部分是点开详情的按钮，底栏（类型 · 时间 · 状态 · 删除）钉在卡片底部，
+   同一行卡片等高、底栏对齐。删除在底栏里占自己的位置，点了整条底栏换成确认条。 */
+.beer-mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.beer-mcell{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden}
+.beer-mcell:hover{border-color:var(--accent);box-shadow:0 1px 6px rgba(0,0,0,.04)}
+.beer-mcell.on{border-color:var(--accent);background:var(--accent-soft)}
+.beer-mcard{flex:1;display:flex;flex-direction:column;gap:6px;text-align:left;border:none;background:transparent;padding:11px 12px 8px;font:inherit;color:var(--ink);cursor:pointer;min-width:0}
+.beer-mcard:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:12px}
+.beer-mcard-hd{display:flex;gap:8px;align-items:flex-start;min-width:0}
+.beer-mcard-hd b{font-size:14px;line-height:1.45;flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.beer-mcard .beer-matcheck{margin-top:2px}
+.beer-mtags{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:12px;color:var(--ink2)}
+.beer-sum.none{color:var(--ink3);font-style:italic}
+.beer-mmeta{display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center;min-width:0;margin:0 12px;padding:7px 0 9px;border-top:1px solid var(--line);font-size:12px;color:var(--ink3)}
+.beer-mmeta .sp{flex:1 0 0}
+.beer-mmeta.confirming{flex-wrap:nowrap;gap:6px}
+.beer-mmeta .when{white-space:nowrap;font-variant-numeric:tabular-nums}
+.beer-mtype{flex:none;font-size:11px;font-weight:600;border-radius:5px;padding:0 6px;line-height:18px;background:var(--bg);color:var(--ink2);white-space:nowrap}
+.beer-mtype.t-video{background:#fbe7df;color:#b4482b}
+.beer-mtype.t-note{background:#e0eff1;color:#2f6f7a}
+.beer-mtype.t-audio{background:#f1ead3;color:#6a5a2a}
+.beer-mstatus{white-space:nowrap}
+.beer-mstatus.todo{color:var(--accent-ink)}
+.beer-mdel{flex:none;margin-left:auto;border:none;background:transparent;font:inherit;font-size:12px;color:var(--ink3);padding:0 4px;border-radius:5px;cursor:pointer;opacity:0}
+.beer-mcell:hover .beer-mdel,.beer-mdel:focus-visible{opacity:1}
+.beer-mdel:hover{color:var(--bad);background:var(--bad-soft)}
+.beer-mdel:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (hover:none){.beer-mdel{opacity:1}}
+.beer-mmeta.confirming{margin:0;padding:7px 12px 8px;border-top-color:var(--bad-soft);background:var(--bad-soft)}
+.beer-mmeta.confirming b{font-size:12px;color:var(--bad);white-space:nowrap}
+.beer-mmeta.confirming .beer-btn{padding:1px 10px}
+.beer-mmeta.confirming .beer-btn.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+.beer-mat-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
+.beer-mat-head .beer-muted{margin-right:auto}
+.beer-mat-pills{display:flex;gap:6px;overflow-x:auto;min-width:0;flex:1;scrollbar-width:none}
+.beer-mat-pills::-webkit-scrollbar{display:none}
+.beer-mat-pills .beer-pill{flex:none}
 .beer-tags{display:flex;flex-wrap:wrap;gap:4px}
 .beer-sum{font-size:12px;color:var(--ink2);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .beer-tagbar{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
@@ -3748,6 +3785,34 @@ window.__ModuleLoader__.load({
         } catch (e) { setSelectMsg(e.message) } finally { setAdding(false) }
       }
 
+      // 删除素材（#75）：整个条目移到回收站，能恢复；不动家里的录音记录。
+      // 从搜索点进来的详情可能是条目里的别的文件（如 transcript.md），按所在条目删。
+      // 列表卡片上点「删除」不弹窗：底栏原地换成确认条（#79），confirming 记着是哪一张；详情页仍用确认框。
+      const [removing, setRemoving] = useState('')
+      const [confirming, setConfirming] = useState('')
+      useEffect(() => {
+        if (!confirming) return
+        const onKey = e => { if (e.key === 'Escape') setConfirming('') }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [confirming])
+      const removeEntry = async (entry, { fromDetail = false, confirmed = false } = {}) => {
+        if (removing) return
+        const rest = entry.path.startsWith('内容库/素材/') ? entry.path.slice('内容库/素材/'.length).split('/') : []
+        const path = rest.length > 1 ? `内容库/素材/${rest[0]}/index.md` : entry.path
+        const label = rest.length > 1 ? (entry.title || rest[0]) : (entry.title || entry.path.split('/').pop())
+        if (!confirmed && !window.confirm(`把素材「${label}」移到回收站？\n整个条目（摘要、文字稿、图片等）一起移走，之后可以在回收站里恢复。`)) return
+        setRemoving(entry.path)
+        try {
+          await api('POST', '/materials/delete', { path })
+          setSelected(prev => prev.filter(item => item !== path))
+          setConfirming('')
+          if (fromDetail) setDetail(null)
+          onError('')
+          await load()
+        } catch (e) { onError(e.message) } finally { setRemoving('') }
+      }
+
       // 点素材卡片 → 用现有的 LibraryView 打开那一条（自动预览它的 index.md）。
       if (detail) {
         return h('div', { className: 'beer-mat-detail' },
@@ -3755,7 +3820,12 @@ window.__ModuleLoader__.load({
             h('button', { className: 'beer-btn', onClick: () => setDetail(null) }, '← 素材列表'),
             h('b', { title: detail.path }, detail.title),
             detail.type && h('span', { className: 'beer-chip' }, detail.type),
-            detail.tags?.length > 0 && h('span', { className: 'beer-tags' }, detail.tags.map(tag => h('span', { key: tag, className: 'beer-chip' }, '#' + tag)))),
+            detail.tags?.length > 0 && h('span', { className: 'beer-tags' }, detail.tags.map(tag => h('span', { key: tag, className: 'beer-chip' }, '#' + tag))),
+            h('button', {
+              className: 'beer-btn', style: { marginLeft: 'auto', flex: 'none' },
+              title: '把这条素材移到回收站', disabled: !!removing,
+              onClick: () => removeEntry(detail, { fromDetail: true }),
+            }, removing ? '删除中…' : '删除')),
           h(LibraryView, {
             key: detail.path,
             folder: detail.folder,
@@ -3790,32 +3860,35 @@ window.__ModuleLoader__.load({
         tagMsg && h('div', { className: tagMsg.startsWith('已保存') ? 'beer-muted' : 'beer-err' }, tagMsg))
 
       return h('div', { className: 'beer-mat' },
+        // 筛选区两行：类型 pill（放不下时横向滚动），下面是标签 / 状态下拉框。页面级操作单独放在列表上方一行。
         h('div', { className: 'beer-mat-filters' },
-          h('div', { className: 'beer-rowo' },
+          h('div', { className: 'beer-rowo', style: { flexWrap: 'nowrap' } },
             h('span', { className: 'beer-flabel' }, '类型'),
-            [['全部', ''], ...types.map(t => [t, t])].map(([label, value]) =>
-              h('button', {
-                key: value || 'all',
-                className: 'beer-pill' + (filter.type === value ? ' on' : ''),
-                'aria-pressed': filter.type === value,
-                onClick: () => choose({ type: value }),
-              }, label))),
+            h('div', { className: 'beer-mat-pills' },
+              [['全部', ''], ...types.map(t => [t, t])].map(([label, value]) =>
+                h('button', {
+                  key: value || 'all',
+                  className: 'beer-pill' + (filter.type === value ? ' on' : ''),
+                  'aria-pressed': filter.type === value,
+                  onClick: () => choose({ type: value }),
+                }, label)))),
           h('div', { className: 'beer-rowo' },
-            h('span', { className: 'beer-flabel' }, '标签'),
+            h('span', { className: 'beer-flabel' }, '筛选'),
             h('select', {
               className: 'beer-mat-select', value: filter.tag, 'aria-label': '按标签筛选',
               onChange: e => choose({ tag: e.target.value }),
             }, h('option', { value: '' }, '全部标签'), tags.map(tag => h('option', { key: tag, value: tag }, tag))),
-            statuses.length > 0 && h('span', { className: 'beer-flabel' }, '状态'),
             statuses.length > 0 && h('select', {
               className: 'beer-mat-select', value: filter.status, 'aria-label': '按状态筛选',
               onChange: e => choose({ status: e.target.value }),
             }, h('option', { value: '' }, '全部状态'), statuses.map(status => h('option', { key: status, value: status }, status))),
-            filtered && h('button', { className: 'beer-btn ghost', onClick: () => setFilter({ type: '', tag: '', status: '' }) }, '清除筛选'),
-            h('button', { className: 'beer-btn', style: { marginLeft: 'auto' }, onClick: editingTags ? () => setEditingTags(false) : openTagEditor },
-              editingTags ? '收起标签表' : '标签表…'),
-            h('button', { className: 'beer-btn' + (selectMode ? ' pri' : ''), onClick: toggleSelectMode },
-              selectMode ? '退出多选' : '多选素材'))),
+            filtered && h('button', { className: 'beer-btn ghost', onClick: () => setFilter({ type: '', tag: '', status: '' }) }, '清除筛选'))),
+        h('div', { className: 'beer-mat-head' },
+          h('span', { className: 'beer-muted' }, data ? `${entries.length} 条素材` : ''),
+          h('button', { className: 'beer-btn', onClick: editingTags ? () => setEditingTags(false) : openTagEditor },
+            editingTags ? '收起标签表' : '标签表…'),
+          h('button', { className: 'beer-btn' + (selectMode ? ' pri' : ''), onClick: toggleSelectMode },
+            selectMode ? '退出多选' : '多选素材')),
         tagEditor,
         // 多选素材放进选题：选一篇「选题」文章，勾选卡片后调用 /topics/materials。
         selectMode && h('div', { className: 'beer-matselectbar' },
@@ -3843,23 +3916,50 @@ window.__ModuleLoader__.load({
         !data ? h('div', { className: 'beer-muted' }, '加载中…')
           : !entries.length ? h('div', { className: 'beer-muted' },
             filtered ? '没有符合条件的素材，换一个筛选试试。' : '素材文件夹还是空的。录音转写完成后会自动出现在这里；也可以在对话里让 AI 整理素材。')
-            : h('div', { className: 'beer-cards' }, entries.map(entry =>
-              // data-path 是稳定的库内路径；多选按它记。
-              h('button', {
-                key: entry.path,
-                className: 'beer-matcard' + (selectMode && selected.includes(entry.path) ? ' on' : ''),
-                'data-path': entry.path, title: entry.path,
-                onClick: () => (selectMode ? toggleSelected(entry.path) : setDetail(entry)),
-              },
-              h('div', { className: 'beer-matcard-hd' },
-                selectMode && h('span', { className: 'beer-matcheck' }, selected.includes(entry.path) ? '✓' : ''),
-                h('b', null, entry.title),
-                entry.type && h('span', { className: 'beer-chip' }, entry.type)),
-              entry.tags.length > 0 && h('div', { className: 'beer-tags' },
-                entry.tags.map(tag => h('span', { key: tag, className: 'beer-chip' }, '#' + tag))),
-              h('div', { className: 'beer-muted' }, fmtTime(entry.modifiedAt) + (entry.status ? ' · ' + entry.status : '')),
-              entry.summary && h('div', { className: 'beer-sum' }, entry.summary)))))
+            : h('div', { className: 'beer-mgrid' }, entries.map(entry => {
+              const on = selectMode && selected.includes(entry.path)
+              const asking = !selectMode && confirming === entry.path
+              const busy = removing === entry.path
+              // 卡片外框是 div：上半部分是点开详情（多选时勾选）的按钮，底栏是它的兄弟节点，删除按钮不嵌在按钮里。
+              return h('div', { key: entry.path, className: 'beer-mcell' + (on ? ' on' : '') },
+                // data-path 是稳定的库内路径；多选按它记。
+                h('button', {
+                  className: 'beer-mcard', 'data-path': entry.path, title: entry.path, 'aria-pressed': selectMode ? on : undefined,
+                  onClick: () => (selectMode ? toggleSelected(entry.path) : setDetail(entry)),
+                },
+                h('div', { className: 'beer-mcard-hd' },
+                  selectMode && h('span', { className: 'beer-matcheck' }, on ? '✓' : ''),
+                  h('b', null, entry.title)),
+                entry.tags.length > 0 && h('div', { className: 'beer-mtags' },
+                  entry.tags.slice(0, 3).map(tag => h('span', { key: tag }, '#' + tag)),
+                  entry.tags.length > 3 && h('span', { title: entry.tags.slice(3).map(tag => '#' + tag).join(' ') }, `+${entry.tags.length - 3}`)),
+                entry.summary
+                  ? h('div', { className: 'beer-sum' }, entry.summary)
+                  : h('div', { className: 'beer-sum none' }, '还没有摘要')),
+                asking
+                  ? h('div', { className: 'beer-mmeta confirming', role: 'group', 'aria-label': `确认删除素材：${entry.title}` },
+                    h('b', null, '移到回收站？'),
+                    h('span', { className: 'sp' }),
+                    h('button', { className: 'beer-btn', autoFocus: true, disabled: busy, onClick: () => setConfirming('') }, '取消'),
+                    h('button', {
+                      className: 'beer-btn danger', disabled: busy,
+                      onClick: () => removeEntry(entry, { confirmed: true }),
+                    }, busy ? '删除中…' : '删除'))
+                  : h('div', { className: 'beer-mmeta' },
+                    entry.type && h('span', { className: 'beer-mtype ' + (TYPE_TONES[entry.type] ?? '') }, entry.type),
+                    h('span', { className: 'when' }, fmtTime(entry.modifiedAt)),
+                    entry.status && h('span', null, '·'),
+                    entry.status && h('span', { className: 'beer-mstatus' + (entry.status === '待整理' ? ' todo' : '') }, entry.status),
+                    h('span', { className: 'sp' }),
+                    !selectMode && h('button', {
+                      className: 'beer-mdel', title: `把「${entry.title}」移到回收站`, 'aria-label': `删除素材：${entry.title}`,
+                      disabled: !!removing, onClick: () => setConfirming(entry.path),
+                    }, '删除')))
+            })))
     }
+
+    // 素材卡片底栏的类型色块：只给常见的几种上色，其余用默认灰底。
+    const TYPE_TONES = { 视频: 't-video', 图文: 't-note', 录音: 't-audio', 会议: 't-audio', 口述灵感: 't-audio', 课程讲座: 't-audio' }
 
     // 设置弹层（#33）：顶栏齿轮打开。列出钥匙串密钥的状态，逐个填写保存；配置项只读。
     // 输入框永远是空的，不回显、不预填已有值；接口也从不返回密钥本身。
@@ -3994,17 +4094,13 @@ window.__ModuleLoader__.load({
     const MACHINE_NAMES = [['mac_mini', 'Mac mini'], ['windows', 'Windows'], ['nas', 'NAS']]
     const REC_STATUS = { processing: '处理中', ready: '待取回', stored: '已入库', failed: '失败' }
     const STEP_MARK = { done: '✓', running: '…', failed: '✕', pending: '○' }
-    const SUMMARY_TYPES = ['会议', '口述灵感', '课程讲座', '视频']
-    // 录音分页能直接提交的视频链接（#34），和家里服务 POST /videos 收的一致
-    const VIDEO_LINK_HOSTS = ['bilibili.com', 'b23.tv', 'youtube.com', 'youtu.be']
+    const SUMMARY_TYPES = ['会议', '口述灵感', '课程讲座', '视频', '图文']
+    // 录音分页能直接提交的链接（#34、#64）：由服务端按平台清单（家里的 GET /links/platforms）判断，
+    // 这里只取出分享文字里的链接、显示清单里的平台名。家里交回的错误码不能重试，取回时自动按普通链接存。
+    const HANDBACK_CODES = ['NO_VIDEO_IN_POST']
 
-    function isVideoLink(raw) {
-      try {
-        const url = new URL(String(raw).trim())
-        const host = url.hostname.toLowerCase()
-        return (url.protocol === 'http:' || url.protocol === 'https:') &&
-          VIDEO_LINK_HOSTS.some(site => host === site || host.endsWith('.' + site))
-      } catch { return false }
+    function hasLink(raw) {
+      return /https?:\/\/\S/i.test(String(raw ?? ''))
     }
 
     function recTitle(rec) {
@@ -4088,10 +4184,21 @@ window.__ModuleLoader__.load({
       const [opened, setOpened] = useState({}) // 录音编号 → { loading, transcript, error }
       const [playing, setPlaying] = useState(null) // { id, title, startAt, nonce }
       const [videoLink, setVideoLink] = useState('')
+      // 「用平台字幕」（#67）：默认不勾，视频走本地转录；勾上才用平台字幕，没有字幕会自动改走本地转录。
+      const [usePlatformSubtitles, setUsePlatformSubtitles] = useState(false)
       const [submittingLink, setSubmittingLink] = useState(false)
+      const [platformNames, setPlatformNames] = useState('') // 平台清单里的中文名，「、」连起来；读不到时为空
       const inputRef = useRef(null)
       const seeked = useRef(false)
       const handledRequest = useRef(null)
+
+      useEffect(() => {
+        let alive = true
+        api('GET', '/links/platforms')
+          .then(body => { if (alive) setPlatformNames((body?.platforms ?? []).map(p => p?.name).filter(Boolean).join('、')) })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [])
 
       useEffect(() => { seeked.current = false }, [playing])
 
@@ -4175,24 +4282,25 @@ window.__ModuleLoader__.load({
         load()
       }
 
-      // 视频链接（#34）：交给家里转写，进度在下面的列表里；和对话里「整理到素材栏」走同一个接口。
+      // 链接（#34、#64）：交给家里转写，进度在下面的列表里；和对话里「整理到素材栏」走同一个接口。
+      // 可以粘整段分享文字（小红书「复制链接」），服务端取出第一个链接；清单以外的链接这里不收（platformOnly）。
       const submitVideoLink = async () => {
         const url = videoLink.trim()
         if (!url || submittingLink) return
-        if (!isVideoLink(url)) {
-          setError('这里只收 B 站和 YouTube 的视频链接；其他链接在对话里让 AI 整理到素材栏')
+        if (!hasLink(url)) {
+          setError('没找到链接：粘贴 http(s) 开头的链接，或者整段分享文字')
           return
         }
         setSubmittingLink(true)
         setError('')
         setNotice('')
         try {
-          await api('POST', '/materials/import/url', { url })
+          await api('POST', '/materials/import/url', { url, prefer: usePlatformSubtitles ? 'platform' : 'asr', platformOnly: true })
           setVideoLink('')
-          setNotice('已交给家里转写，完成后取回就会在素材栏出现「视频」条目')
+          setNotice('已交给家里，完成后取回就会在素材栏出现「视频」条目（小红书图文笔记是「图文」条目）；没有视频的帖子会自动按普通链接存进素材栏')
           await load()
         } catch (e) {
-          setError(e.code === 'home_unreachable' ? '家里暂时连不上，视频没有提交，请稍后重试' : e.message)
+          setError(e.code === 'home_unreachable' ? '家里暂时连不上，链接没有提交，请稍后重试' : e.message)
         } finally { setSubmittingLink(false) }
       }
 
@@ -4215,27 +4323,35 @@ window.__ModuleLoader__.load({
         catch (e) { setError(e.message) } finally { setRetrying('') }
       }
 
-      // 只有失败的录音能删（#30）：家里只删记录，NAS 上的原件留着，删错了可以取原件重新上传。
-      const removeFailed = async rec => {
+      // 失败和已完成的录音都能删（#30、#75），还在处理的不能删。家里只删记录，NAS 上的原件留着；
+      // 已经取回的，对应素材条目一起移到回收站，删错了可以从回收站恢复。
+      const removeRecord = async rec => {
         if (deleting) return
         const name = recTitle(rec)
-        if (rec.kind === 'video') {
-          if (!window.confirm(`删除失败的视频任务「${name}」？只删这条任务记录，不进回收站。之后可以重新提交链接。`)) return
-        } else {
-          const where = rec.original_path ? `\n\n原件仍保留在 NAS 上：${rec.original_path}\n删错了可以从那里取回原件重新上传。` : '\n\n原件仍保留在 NAS 上，删错了可以从那里取回原件重新上传。'
-          if (!window.confirm(`删除失败的录音「${name}」？只删这条录音记录，不进回收站。${where}`)) return
-        }
+        const linked = rec.kind === 'video' || rec.kind === 'note'
+        const what = rec.status === 'failed' ? `失败的${linked ? (rec.kind === 'note' ? '图文' : '视频') + '任务' : '录音'}` : (linked ? (rec.kind === 'note' ? '图文' : '视频') : '录音')
+        const entry = entryPaths?.[rec.id]
+        const lines = [`删除${what}「${name}」？`, '']
+        lines.push(entry
+          ? `· 素材条目「${entry.split('/').pop()}」会一起移到回收站，可以恢复`
+          : '· 已经写进素材栏的话，对应素材条目会一起移到回收站，可以恢复')
+        if (!linked) lines.push(rec.original_path ? `· 原件仍保留在 NAS 上：${rec.original_path}` : '· 原件仍保留在 NAS 上')
+        if (!window.confirm(lines.join('\n'))) return
         setDeleting(rec.id)
         setError('')
         setNotice('')
         try {
-          await api('DELETE', `/recordings/${encodeURIComponent(rec.id)}`)
+          const res = await api('DELETE', `/recordings/${encodeURIComponent(rec.id)}`)
           setRecords(prev => (prev ?? []).filter(r => r.id !== rec.id))
           setPlaying(prev => (prev?.id === rec.id ? null : prev))
-          setNotice(rec.kind === 'video' ? `已删除「${name}」` : `已删除「${name}」，原件仍在 NAS 上`)
+          const parts = [`已删除「${name}」`]
+          if (res?.trashed?.length) parts.push('素材条目已移到回收站')
+          if (!linked) parts.push('原件仍在 NAS 上')
+          setNotice(parts.join('，'))
           await load()
         } catch (e) {
-          setError(e.code === 'home_unreachable' ? '家里暂时连不上，没有删除，请稍后重试' : e.message)
+          setError(e.code === 'home_unreachable' ? '家里暂时连不上，没有删除，请稍后重试'
+            : e.code === 'STILL_RUNNING' ? '这条还在处理，等它完成或失败后再删' : e.message)
         } finally { setDeleting('') }
       }
 
@@ -4298,26 +4414,30 @@ window.__ModuleLoader__.load({
         const summary = opened[rec.id]
         const canSummary = rec.status === 'ready' || rec.status === 'stored'
         const isPlaying = playing?.id === rec.id
-        const video = rec.kind === 'video'
+        // 按链接提交的（视频、小红书图文笔记 #65）：没有原件可播放，按钮换成「打开原链接」
+        const note = rec.kind === 'note'
+        const video = rec.kind === 'video' || note
+        const kindLabel = note ? '图文' : '视频'
         const type = draftTypes[rec.id] ?? rec.summary_type ?? ''
-        const chosenType = type || (video ? '视频' : '会议')
+        const chosenType = type || (video ? kindLabel : '会议')
         return h('div', { key: rec.id, className: 'beer-rec-item' + (isPlaying ? ' on' : '') },
           h('div', { className: 'beer-rec-hd' },
             h('b', { title: video ? rec.source_url : rec.filename }, recTitle(rec)),
-            video && h('span', { className: 'beer-chip' }, '视频'),
+            video && h('span', { className: 'beer-chip' }, kindLabel),
             h('span', { className: 'beer-chip' + (rec.status === 'failed' ? ' bad' : '') }, REC_STATUS[rec.status] ?? rec.status ?? '未知'),
-            // 视频按「视频」摘要时不再重复显示；改成别的摘要类型才显示
-            rec.summary_type && !(video && rec.summary_type === '视频') && h('span', { className: 'beer-chip' }, rec.summary_type),
-            rec.status === 'failed' && h('button', { className: 'beer-btn', onClick: () => retry(rec.id), disabled: retrying === rec.id }, retrying === rec.id ? '重试中…' : '重试'),
-            rec.status === 'failed' && h('button', { className: 'beer-btn', onClick: () => removeFailed(rec), disabled: deleting === rec.id, title: video ? '只删这条任务记录' : '只删记录，NAS 上的原件保留' }, deleting === rec.id ? '删除中…' : '删除')),
+            // 视频按「视频」、图文按「图文」摘要时不再重复显示；改成别的摘要类型才显示
+            rec.summary_type && !(video && rec.summary_type === kindLabel) && h('span', { className: 'beer-chip' }, rec.summary_type),
+            rec.status === 'failed' && !HANDBACK_CODES.includes(rec.error_code) && h('button', { className: 'beer-btn', onClick: () => retry(rec.id), disabled: retrying === rec.id }, retrying === rec.id ? '重试中…' : '重试'),
+            rec.status !== 'processing' && h('button', { className: 'beer-btn', onClick: () => removeRecord(rec), disabled: deleting === rec.id, title: '删除记录，对应素材条目移到回收站' + (video ? '' : '；NAS 上的原件保留') }, deleting === rec.id ? '删除中…' : '删除')),
           h('div', { className: 'beer-steps' }, steps.map(step =>
             h('span', { key: step.key, className: 'beer-step ' + step.status }, `${STEP_MARK[step.status] ?? '○'} ${step.name}`))),
           progress > 0 && progress < 100 && h('div', { className: 'beer-bar' }, h('i', { style: { width: progress + '%' } })),
           (rec.error_code || rec.error) && h('div', { className: 'beer-err' }, [rec.error_code, rec.error].filter(Boolean).join(' · ')),
+          HANDBACK_CODES.includes(rec.error_code) && h('div', { className: 'beer-muted' }, '不用重试：取回时会自动按普通链接存进素材栏'),
           rec.mail_error && h('div', { className: 'beer-err' }, '通知邮件没发出去：' + rec.mail_error),
-          video && (rec.author || rec.text_source) && h('div', { className: 'beer-muted' },
+          video && (rec.author || rec.text_source_label) && h('div', { className: 'beer-muted' },
             [rec.author && `作者：${rec.author}`,
-              rec.text_source && `文字来源：${rec.text_source === 'asr' ? '语音识别' : rec.text_source === 'platform_auto' ? '平台自动字幕' : '平台字幕'}`]
+              rec.text_source_label && `文字来源：${rec.text_source_label}`]
               .filter(Boolean).join(' · ')),
           h('div', { className: 'beer-actions' },
             video
@@ -4405,14 +4525,23 @@ window.__ModuleLoader__.load({
           h('input', {
             className: 'beer-mat-select',
             style: { flex: '1 1 240px', minWidth: 0, maxWidth: 'none' },
-            type: 'url',
-            placeholder: '或者粘贴 B 站 / YouTube 视频链接，转出全文和摘要',
+            type: 'text',
+            placeholder: platformNames
+              ? `或者粘贴视频链接或分享文字（${platformNames}），转出全文和摘要`
+              : '或者粘贴视频链接或分享文字，转出全文和摘要',
             value: videoLink,
             onChange: e => setVideoLink(e.target.value),
-            'aria-label': '视频链接',
+            'aria-label': '视频链接或分享文字',
           }),
+          h('label', {
+            className: 'beer-muted',
+            style: { display: 'flex', gap: 4, alignItems: 'center' },
+            title: '不勾：下载音轨本地转录。勾上：有平台字幕就用字幕，没有再本地转录',
+          },
+            h('input', { type: 'checkbox', checked: usePlatformSubtitles, onChange: e => setUsePlatformSubtitles(e.target.checked) }),
+            '用平台字幕'),
           h('button', { className: 'beer-btn', type: 'submit', disabled: submittingLink || !videoLink.trim() },
-            submittingLink ? '提交中…' : '转写视频')),
+            submittingLink ? '提交中…' : '转写链接')),
         uploads.length > 0 && h('div', { className: 'beer-rec-list' }, uploads.map(u =>
           h('div', { key: u.key, className: 'beer-rec-item' },
             h('div', { className: 'beer-rec-hd' },

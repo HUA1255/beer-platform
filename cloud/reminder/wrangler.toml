@@ -6,7 +6,7 @@ compatibility_date = "2026-11-01"
 routes = [{ pattern = "remind.example.com", custom_domain = true }]
 workers_dev = false
 
-# 每分钟检查一次到点的提醒。新部署的触发器大约 3 分钟后才开始跑（2026-11-12 实测）。
+# 每分钟检查一次到点的提醒和待重试的通知。新部署的触发器大约 3 分钟后才开始跑（2026-11-12 实测）。
 [triggers]
 crons = ["* * * * *"]
 
@@ -21,6 +21,7 @@ database_id = "<your-d1-database-id>"
 migrations_dir = "migrations"
 
 # 地址和密钥都用 wrangler secret put 设，不写进仓库：
-#   REMINDER_TOKEN  调用接口的访问密钥（Beer 钥匙串里的 reminder-api-key）
+#   REMINDER_TOKEN     Beer 的访问密钥，只能访问 /reminders（Beer 钥匙串里的 reminder-api-key）
+#   HOME_NOTIFY_TOKEN  home 的访问密钥，只能访问 /notifications
 #   MAIL_FROM       发件人，必须在 Email Routing 域名下，例如 remind@example.com
 #   MAIL_TO         收件人，必须是 Email Routing 里验证过的地址

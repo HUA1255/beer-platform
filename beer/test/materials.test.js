@@ -7,7 +7,7 @@ import { startBeer, listFiles } from './helpers/beer.js'
 // 默认标签表（工单 #11）：库里没有标签表时按这一份返回。
 const DEFAULT_TAGS = ['AI 工具', 'Obsidian', '笔记方法', '写作', '效率', '自动化', '费用', '内容运营', '读书', '生活']
 // 默认类型集合：和现有条目里的类型合并，供筛选按钮用。
-const DEFAULT_TYPES = ['录音', '视频', '链接', '图片', '文字', 'PDF', '手动']
+const DEFAULT_TYPES = ['录音', '视频', '图文', '链接', '图片', '文字', 'PDF', '手动']
 
 const q = params => '?' + new URLSearchParams(params).toString()
 // listFiles 在 Windows 上返回反斜杠；测试里统一成库内相对路径（/ 分隔）。
@@ -65,10 +65,10 @@ test('素材：列出条目，解析类型、标签、状态、来源、标题�
   assert.deepEqual(notes.tags, ['读书', '笔记方法'])
   assert.equal(notes.title, '2026-11-05-读书笔记') // 正文没有 `# ` 标题时用文件夹名
   assert.equal(notes.summary, '读书笔记正文。')
-  // 录音摘要这种只有小标题的正文：标题取属性里的「标题」，摘要片段去掉 ## / ** / 列表符号。
+  // 录音摘要这种带小标题的正文：标题取属性里的「标题」，摘要片段整行去掉小标题（#79），再去掉 ** / 列表符号。
   const recording = byPath['内容库/素材/2026-11-07-录音摘要/index.md']
   assert.equal(recording.title, '周会录音')
-  assert.equal(recording.summary, '结论 下周二发布 第一篇 文章。 要点 由我写初稿')
+  assert.equal(recording.summary, '下周二发布 第一篇 文章。 由我写初稿')
 
   const noHeading = byPath['内容库/素材/2026-11-06-没有标题/index.md']
   assert.equal(noHeading.title, '2026-11-06-没有标题')
@@ -308,7 +308,8 @@ test('新建手动素材：写成 内容库/素材/<日期>-<名称>/index.md，
     '内容库/素材/说明.md',
   ])
   const guide = await readFile(join(beer.vault, '内容库/素材/说明.md'), 'utf8')
-  assert.match(guide, /类型：录音、视频、链接、图片、文字、PDF、手动/)
+  assert.match(guide, /类型：录音、视频、图文、链接、图片、文字、PDF、手动/)
+  assert.match(guide, /- 图文：小红书图文笔记/)
   assert.match(guide, /标签表\.md/)
 
   // 同名再建一条：文件夹自动加序号，不覆盖。
@@ -402,4 +403,54 @@ test('新建素材：标题里的路径字符被替换，不会跑出 内容库/
     '内容库/素材/标签表.md',
     '内容库/素材/说明.md',
   ])
+})
+
+// ---- 删除素材（#75） ----
+
+test('删除素材：条目文件夹整个移到回收站，列表里没有了，能恢复', async t => {
+  const folder = '内容库/素材/2026-11-05-周会'
+  const beer = await startBeer(t, {
+    vault: {
+      [folder + '/index.md']: '---\n类型: 录音\n录音编号: rec-a\n---\n\n摘要\n',
+      [folder + '/transcript.md']: '# 周会\n',
+      '内容库/素材/随手记.md': '---\n类型: 文字\n---\n\n一句话\n',
+    },
+  })
+
+  const res = await beer.api('POST', '/materials/delete', { path: folder + '/index.md' })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.trashed, folder)
+  assert.equal(res.body.trashedTo, '.trash/' + folder)
+  const files = await vaultFiles(beer.vault)
+  assert.ok(files.includes('.trash/' + folder + '/transcript.md'))
+  assert.ok(!files.some(f => f.startsWith(folder + '/')))
+  const paths = (await beer.api('GET', '/materials')).body.entries.map(e => e.path)
+  assert.deepEqual(paths, ['内容库/素材/随手记.md'])
+
+  const loose = await beer.api('POST', '/materials/delete', { path: '内容库/素材/随手记.md' })
+  assert.equal(loose.status, 200)
+  assert.equal(loose.body.trashedTo, '.trash/内容库/素材/随手记.md')
+  assert.deepEqual((await beer.api('GET', '/materials')).body.entries, [])
+
+  const items = (await beer.api('GET', '/trash')).body.items
+  const item = items.find(i => i.originalPath === folder)
+  assert.equal((await beer.api('POST', '/trash/restore', { id: item.id })).status, 200)
+  assert.deepEqual((await beer.api('GET', '/materials')).body.entries.map(e => e.path), [folder + '/index.md'])
+})
+
+test('删除素材：标签表、说明和素材文件夹以外的路径一律 400，不动文件', async t => {
+  const beer = await startBeer(t, {
+    vault: {
+      '内容库/素材/标签表.md': '## 标签\n\n- 写作\n',
+      '内容库/素材/说明.md': '# 说明\n',
+      '内容库/文章/a/index.md': '# a\n',
+    },
+  })
+  for (const path of ['内容库/素材/标签表.md', '内容库/素材/说明.md', '内容库/文章/a/index.md',
+    '内容库/素材/../文章/a/index.md', '内容库/素材', undefined]) {
+    const res = await beer.api('POST', '/materials/delete', { path })
+    assert.equal(res.status, 400, String(path))
+    assert.equal(res.body.error.code, 'material_path_invalid')
+  }
+  assert.ok(!(await vaultFiles(beer.vault)).some(f => f.startsWith('.trash/')))
 })

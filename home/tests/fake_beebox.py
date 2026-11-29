@@ -8,6 +8,12 @@
 - retry_script：任务被重试后使用的状态序列
 - fail_code / fail_retryable：任务失败时的 error_code 与 retryable
 - hold：为 True 时任务停在当前状态不前进
+- has_subtitles：视频有没有平台字幕；没有时（或任务带 options.prefer=asr）文字来源为 asr
+- created：每次新建任务收到的 options（按顺序），用来检查重新提交是否沿用当初的选择
+- scripts：按顺序给新任务用的状态序列（用完再用 script），比如第一个任务失败、第二个成功
+- fail_error：任务失败时的 error 文字
+- sources：每次新建任务收到的 source（按顺序）
+- source.type="direct"（#64）：title、author、platform、page_url 原样写进结果，文字来源固定 asr
 """
 
 import uuid
@@ -43,6 +49,11 @@ class FakeBeeBox:
         self.fail_code = "SPEECH_ENGINE_FAILED"
         self.fail_retryable = True
         self.hold = False
+        self.has_subtitles = True
+        self.scripts: list[list[str]] = []
+        self.fail_error = "boom"
+        self.sources: list[dict] = []
+        self.created: list[dict] = []
         self.files: dict[str, dict] = {}
         self.jobs: dict[str, dict] = {}
         self.requests: list[tuple[str, str]] = []
@@ -66,8 +77,14 @@ class FakeBeeBox:
 
     def _source(self, job: dict) -> dict:
         src = job["source"]
+        if src["type"] == "direct":
+            return {"type": "direct", "url": src["url"], "duration_ms": 30000, "text_source": "asr",
+                    **{k: src.get(k) for k in ("title", "author", "platform", "page_url")}}
         if src["type"] == "url":
-            return {"type": "url", "url": src["url"], "part": None, **VIDEO}
+            # 和 BeeBox 一样：prefer=asr 强制走音轨；否则有字幕用字幕，没有就自动语音识别
+            use_asr = job["options"].get("prefer") == "asr" or not self.has_subtitles
+            return {"type": "url", "url": src["url"], "part": None, **VIDEO} | (
+                {"text_source": "asr"} if use_asr else {})
         file = self.files.get(src["file_id"], {})
         return {"type": "file", "file_id": src["file_id"], "filename": file.get("filename"),
                 "duration_ms": 2000, "text_source": "asr"}
@@ -77,8 +94,8 @@ class FakeBeeBox:
         failed = status == "failed"
         return {
             "id": job["id"], "kind": "transcription", "status": status, "stage": STAGES[status],
-            "progress": PROGRESS[status], "source": self._source(job), "options": {},
-            "error": "boom" if failed else None,
+            "progress": PROGRESS[status], "source": self._source(job), "options": job["options"],
+            "error": self.fail_error if failed else None,
             "error_code": self.fail_code if failed else ("TASK_CANCELLED" if status == "cancelled" else None),
             "retryable": self.fail_retryable if failed else False,
             "created_at": job["created_at"], "updated_at": _now(), "completed_at": None,
@@ -117,14 +134,17 @@ class FakeBeeBox:
             if source.get("type") == "file":
                 if source.get("file_id") not in fake.files:
                     return _error(404, "file not found", "FILE_NOT_FOUND", "intake")
-            elif source.get("type") == "url":
+            elif source.get("type") in ("url", "direct"):
                 if not source.get("url"):
                     return _error(400, "url missing", "INVALID_SOURCE", "validation")
             else:
                 return _error(400, "unsupported source", "UNSUPPORTED_SOURCE_TYPE", "validation")
+            seq = fake.scripts.pop(0) if fake.scripts else fake.script
             job = {"id": uuid.uuid4().hex, "source": source, "options": payload.get("options") or {},
-                   "seq": list(fake.script), "step": 0, "created_at": _now()}
+                   "seq": list(seq), "step": 0, "created_at": _now()}
             fake.jobs[job["id"]] = job
+            fake.created.append(job["options"])
+            fake.sources.append(source)
             return fake._view(job)
 
         def find(job_id: str, stage: str):

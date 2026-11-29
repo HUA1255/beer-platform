@@ -14,6 +14,8 @@ export const API_PREFIX = '/api/beer'
  * @param {{ get(name: string): Promise<string | undefined> }} deps.secrets  钥匙串
  * @param {() => Date} [deps.now]
  * @param {typeof fetch} [deps.fetch]  调用外部 HTTP（家里 API、opencode go、Rin）用
+ * @param {(host: string, options: { all: true }) => Promise<{ address: string }[]>} [deps.lookup]
+ *        域名解析（发布时校验外链图片不指向内网）；默认 node:dns 的 lookup，测试里替换
  */
 export function createBeerContext(deps) {
   const config = Config(deps?.config ?? {}) // 补默认值，不合法时直接抛错
@@ -23,6 +25,7 @@ export function createBeerContext(deps) {
     secrets: deps.secrets,
     now: deps.now ?? (() => new Date()),
     fetch: deps.fetch ?? globalThis.fetch,
+    lookup: deps.lookup,
     state: createStateStore(config.root),
   }
 }

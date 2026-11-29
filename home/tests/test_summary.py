@@ -1,17 +1,15 @@
-"""按类型摘要、邮件通知、重新总结（#20）的接口测试。
+"""按类型摘要、通知、重新总结的接口测试（#20；#70 起摘要交给 Brew；#83 起通知交给发信服务）。
 
-假的模型接口用 httpx.MockTransport（和 tests/fake_beebox.py 的做法一致），
-假的 SMTP 用本文件里的最小 SMTP sink。只断言接口返回、库里留下的字段，
-以及实际发给模型和邮件服务器的内容。
+假的 Brew 见 tests/fake_brew.py（和 tests/fake_beebox.py 的做法一致），
+假的发信服务见 tests/fake_mail.py。只断言接口返回、库里留下的字段，
+以及实际发给 Brew 和发信服务的内容。
 """
 
 import json
-import socketserver
+import re
 import sqlite3
-import threading
 from contextlib import contextmanager
 from dataclasses import replace
-from email import message_from_bytes, policy
 
 import httpx
 import pytest
@@ -22,45 +20,26 @@ from home_service.config import Settings
 
 from .conftest import AUTH, settled, steps, upload, wait_for
 from .fake_beebox import MD, SRT
+from .test_brew import base_env
+from .fake_brew import SUMMARY
+from .fake_brew import TOKEN as BREW_TOKEN
+from .fake_brew import FakeBrew
+from .fake_mail import TOKEN as NOTIFY_TOKEN
+from .fake_mail import URL as NOTIFY_URL
+from .fake_mail import FakeMail
 
-# ---- 假模型：OpenAI 兼容 chat/completions ----
-
-
-class FakeModel:
-    """记录每次请求；类型判断和摘要用不同的固定回复，可按测试改。"""
-
-    def __init__(self):
-        self.requests: list[dict] = []
-        self.type_reply = '{"type": "会议"}'
-        self.summary_reply = "## 结论\n\n录音分页开始做了。"
-        self.fail = False
-        self.transport = httpx.MockTransport(self._handle)
-
-    def _handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode())
-        self.requests.append({
-            "url": str(request.url),
-            "headers": dict(request.headers),
-            "json": body,
-        })
-        if self.fail:
-            return httpx.Response(500, json={"error": {"message": "upstream exploded"}})
-        prompt = body["messages"][-1]["content"]
-        content = self.type_reply if "只输出 JSON" in prompt else self.summary_reply
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": content}}]})
-
-    @property
-    def prompts(self) -> list[str]:
-        return [r["json"]["messages"][-1]["content"] for r in self.requests]
-
-    @property
-    def summary_prompts(self) -> list[str]:
-        return [p for p in self.prompts if "只输出 JSON" not in p]
+# 「2026 年 11 月 28 日（周六）14:32」
+BEIJING_TIME = re.compile(r"^\d{4} 年 \d{1,2} 月 \d{1,2} 日（周[一二三四五六日]）\d{2}:\d{2}$")
 
 
 @pytest.fixture
-def fake_model():
-    return FakeModel()
+def fake_brew():
+    return FakeBrew()
+
+
+@pytest.fixture
+def fake_mail():
+    return FakeMail()
 
 
 @pytest.fixture
@@ -75,129 +54,81 @@ def summary_settings(tmp_path):
         beebox_token="beebox-test-token",
         poll_interval=0.0,
         health_interval=0.0,
-        opencode_base="http://opencode-fake",
-        opencode_api_key="go-key-1",
+        brew_base_url="http://windows-brew:17498",
+        brew_token=BREW_TOKEN,
     )
 
 
 @contextmanager
-def start_home(settings, fake_beebox, fake_model, summarizer=None):
+def start_home(settings, fake_beebox, fake_brew, summarizer=None, brew_transport=None, fake_mail=None):
     app = create_app(
         settings,
         beebox_transport=httpx.ASGITransport(app=fake_beebox.app),
-        llm_transport=fake_model.transport,
+        brew_transport=brew_transport or httpx.ASGITransport(app=fake_brew.app),
         summarizer=summarizer,
+        notify_transport=fake_mail.transport if fake_mail else None,
     )
     with TestClient(app) as client:
         yield client
 
 
 @pytest.fixture
-def client(summary_settings, fake_beebox, fake_model):
-    with start_home(summary_settings, fake_beebox, fake_model) as c:
+def client(summary_settings, fake_beebox, fake_brew):
+    with start_home(summary_settings, fake_beebox, fake_brew) as c:
         yield c
 
 
-# ---- 最小 SMTP sink（明文，支持 EHLO / MAIL / RCPT / DATA / QUIT） ----
+def refuse(request):
+    raise httpx.ConnectError("connection refused")
 
 
-class SmtpSink:
-    def __init__(self):
-        self.messages: list[bytes] = []
-        self._current: list[bytes] = []
-        sink = self
-
-        class Handler(socketserver.StreamRequestHandler):
-            def handle(self):
-                self.wfile.write(b"220 test-smtp\r\n")
-                data = False
-                for raw in self.rfile:
-                    line = raw.rstrip(b"\r\n")
-                    if data:
-                        if line == b".":
-                            sink.messages.append(b"\r\n".join(sink._current))
-                            sink._current = []
-                            data = False
-                            self.wfile.write(b"250 OK\r\n")
-                        else:
-                            sink._current.append(line)
-                        continue
-                    cmd = line.decode("utf-8", "replace").upper()
-                    if cmd.startswith("EHLO"):
-                        self.wfile.write(b"250-test-smtp\r\n250 HELP\r\n")
-                    elif cmd.startswith("HELO"):
-                        self.wfile.write(b"250 test-smtp\r\n")
-                    elif cmd.startswith("MAIL FROM") or cmd.startswith("RCPT TO"):
-                        self.wfile.write(b"250 OK\r\n")
-                    elif cmd.startswith("DATA"):
-                        data = True
-                        self.wfile.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
-                    elif cmd.startswith("QUIT"):
-                        self.wfile.write(b"221 Bye\r\n")
-                        break
-                    else:
-                        self.wfile.write(b"250 OK\r\n")
-
-        class Server(socketserver.ThreadingTCPServer):
-            allow_reuse_address = True
-            daemon_threads = True
-
-        self.server = Server(("127.0.0.1", 0), Handler)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-    def parsed(self, index: int = 0):
-        return message_from_bytes(self.messages[index], policy=policy.default)
-
-
-@pytest.fixture
-def smtp_sink():
-    sink = SmtpSink()
-    yield sink
-    sink.close()
-
-
-def mail_settings(settings, port, security="none"):
-    return replace(
-        settings,
-        smtp_host="127.0.0.1",
-        smtp_port=port,
-        smtp_security=security,
-        smtp_user="",
-        smtp_password="",
-        mail_to="me@example.com",
-    )
-
-
-def closed_port() -> int:
-    """占一个端口再释放，得到一个肯定连不上的 SMTP 端口。"""
-    import socket
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def notify_settings(settings):
+    """配上发信服务；请求由 start_home(fake_mail=...) 交给假的发信服务。"""
+    return replace(settings, notify_url=NOTIFY_URL, notify_token=NOTIFY_TOKEN)
 
 
 # ---- 类型判断与摘要 ----
 
 
-def test_summary_type_detected_and_saved(client, fake_model):
+def test_summary_from_brew_is_saved(client, fake_brew):
     rec_id = upload(client, name="周会.m4a")
 
     r = wait_for(client, rec_id, settled)
 
     assert r["status"] == "ready"
     assert r["summary_type"] == "会议"
-    assert r["summary"] == fake_model.summary_reply
+    assert r["summary"] == SUMMARY
     assert steps(client, rec_id)["summarize"] == "done"
 
 
-def test_transcript_returns_summary_and_type(client, fake_model):
+def test_recording_submits_transcript_without_type(client, fake_brew):
+    rec_id = upload(client, name="周会.m4a")
+    wait_for(client, rec_id, settled)
+
+    # 录音不传 type，由 Brew 判断；转写稿是一份 transcript 材料；没有 background
+    assert fake_brew.submitted == [{"kind": "summary", "materials": [{"kind": "transcript", "content": MD}]}]
+    assert fake_brew.headers[0]["authorization"] == f"Bearer {BREW_TOKEN}"
+
+
+def test_type_decided_by_brew_is_saved(summary_settings, fake_beebox, fake_brew):
+    fake_brew.reply_type = "口述灵感"
+    fake_brew.reply_markdown = "## 原话\n\n「这个点子得记下来。」"
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
+        rec_id = upload(client, name="灵感.m4a")
+        r = wait_for(client, rec_id, settled)
+
+    assert r["summary_type"] == "口述灵感"
+    assert r["summary"] == fake_brew.reply_markdown
+
+
+def test_brew_job_is_deleted_after_summary(client, fake_brew):
+    rec_id = upload(client, name="周会.m4a")
+    wait_for(client, rec_id, settled)
+
+    assert len(fake_brew.deleted) == 1 and fake_brew.jobs == {}
+
+
+def test_transcript_returns_summary_and_type(client, fake_brew):
     rec_id = upload(client, name="周会.m4a")
     wait_for(client, rec_id, settled)
 
@@ -205,163 +136,232 @@ def test_transcript_returns_summary_and_type(client, fake_model):
 
     assert body["markdown"] == MD
     assert body["srt"] == SRT
-    assert body["summary"] == fake_model.summary_reply
+    assert body["summary"] == SUMMARY
     assert body["summary_type"] == "会议"
 
 
-def test_recording_list_exposes_summary_and_type(client, fake_model):
+def test_recording_list_exposes_summary_and_type(client, fake_brew):
     rec_id = upload(client, name="周会.m4a")
     wait_for(client, rec_id, settled)
 
     listed = client.get("/recordings", headers=AUTH).json()["recordings"]
     mine = next(r for r in listed if r["id"] == rec_id)
 
-    assert mine["summary"] == fake_model.summary_reply
+    assert mine["summary"] == SUMMARY
     assert mine["summary_type"] == "会议"
     assert mine["mail_error"] is None
 
 
-def test_model_request_uses_opencode_endpoint_and_session_header(client, fake_model):
-    rec_id = upload(client, name="周会.m4a")
-    wait_for(client, rec_id, settled)
-
-    first = fake_model.requests[0]
-    assert first["url"] == "http://opencode-fake/inference/go/openai/v1/chat/completions"
-    assert first["headers"]["authorization"] == "Bearer go-key-1"
-    assert first["headers"]["x-opencode-session"]  # 稳定短串，文档要求带
-    assert first["json"]["model"] == "deepseek-v4.1-flash"
-    assert first["headers"]["x-opencode-session"] == fake_model.requests[1]["headers"]["x-opencode-session"]
-
-
-@pytest.mark.parametrize("kind, marker", [
-    ("会议", "谁说了什么"),
-    ("口述灵感", "原话"),
-    ("课程讲座", "知识点大纲"),
-])
-def test_each_type_uses_its_own_prompt_and_saves_that_type(summary_settings, fake_beebox, fake_model, kind, marker):
-    fake_model.type_reply = json.dumps({"type": kind}, ensure_ascii=False)
-    fake_model.summary_reply = f"## {marker}\n\n内容。"
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
-        rec_id = upload(client, name="录音.m4a")
+def test_unexpected_brew_result_fails_summarize_step(summary_settings, fake_beebox, fake_brew):
+    fake_brew.reply_type = "访谈"
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
+        rec_id = upload(client, name="周会.m4a")
         r = wait_for(client, rec_id, settled)
 
-        assert r["summary_type"] == kind
-        assert fake_model.summary_prompts[-1].startswith("你在整理")
-        assert marker in fake_model.summary_prompts[-1], f"{kind} 的提示词应包含「{marker}」"
-        # 判断类型的提示词里列了三种类型
-        assert all(t in fake_model.prompts[0] for t in ("会议", "口述灵感", "课程讲座"))
+    assert r["status"] == "failed"
+    assert r["error_code"] == "BREW_BAD_RESULT"
 
 
-def test_unknown_type_falls_back_to_meeting_with_note(summary_settings, fake_beebox, fake_model):
-    fake_model.type_reply = '{"type": "访谈"}'
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
-        rec_id = upload(client, name="访谈.m4a")
+def test_without_brew_configuration_summary_is_skipped(summary_settings, fake_beebox, fake_brew):
+    settings = replace(summary_settings, brew_base_url="", brew_token="")
+    with start_home(settings, fake_beebox, fake_brew) as client:
+        rec_id = upload(client, name="周会.m4a")
         r = wait_for(client, rec_id, settled)
 
-        assert r["summary_type"] == "会议"
-        assert r["summary"].startswith("> 类型未能识别")
-        assert fake_model.summary_reply in r["summary"]
-
-
-def test_unparsable_type_reply_falls_back_to_meeting(summary_settings, fake_beebox, fake_model):
-    fake_model.type_reply = "这看起来像一场会议，但没有按 JSON 回。"
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
-        rec_id = upload(client, name="会议.m4a")
-        r = wait_for(client, rec_id, settled)
-
-        assert r["summary_type"] == "会议"
-        assert r["summary"].startswith("> 类型未能识别")
+    assert r["status"] == "ready"
+    assert r["summary"] is None
+    assert fake_brew.requests == []
 
 
 # ---- 邮件 ----
 
 
-def test_email_contains_type_and_summary(summary_settings, fake_beebox, fake_model, smtp_sink):
-    settings = mail_settings(summary_settings, smtp_sink.port)
-    with start_home(settings, fake_beebox, fake_model) as client:
+def test_recording_notification_has_subject_info_and_summary(summary_settings, fake_beebox, fake_brew, fake_mail):
+    with start_home(notify_settings(summary_settings), fake_beebox, fake_brew, fake_mail=fake_mail) as client:
         rec_id = upload(client, name="周会.m4a")
         r = wait_for(client, rec_id, lambda rec: settled(rec) and rec["status"] == "ready")
 
-        assert r["mail_error"] is None
-        assert len(smtp_sink.messages) == 1
-        mail = smtp_sink.parsed()
-        assert mail["subject"] == "录音已转写：周会.m4a"
-        body = mail.get_content().replace("\r\n", "\n")
-        assert "类型：会议" in body
-        assert fake_model.summary_reply in body
-
-
-def test_without_smtp_configuration_mail_is_skipped(client, fake_model):
-    rec_id = upload(client, name="周会.m4a")
-    r = wait_for(client, rec_id, settled)
-
-    # 没有 SMTP 也不影响摘要；mail_error 保持为空
-    assert r["status"] == "ready"
-    assert r["summary"] == fake_model.summary_reply
     assert r["mail_error"] is None
+    assert fake_mail.paths == ["POST /notifications"]
+    assert fake_mail.headers[0]["authorization"] == f"Bearer {NOTIFY_TOKEN}"
+    [sent] = fake_mail.sent
+    assert sent["subject"] == "录音已转写：周会.m4a"
+    assert sent["ref"] == rec_id
+    info = fake_mail.info()
+    # 录音没有链接和来源；「录音」让发信服务按录音着色，后面是 Brew 判断的类型
+    assert list(info) == ["类型", "完成时间"]
+    assert info["类型"] == "录音 · 会议"
+    assert BEIJING_TIME.match(info["完成时间"])
+    assert fake_mail.body() == SUMMARY
 
 
-def test_smtp_failure_keeps_summary_and_exposes_mail_error(summary_settings, fake_beebox, fake_model):
-    settings = mail_settings(summary_settings, closed_port())
-    with start_home(settings, fake_beebox, fake_model) as client:
+def test_without_notify_configuration_notification_is_skipped(summary_settings, fake_beebox, fake_brew, fake_mail):
+    with start_home(summary_settings, fake_beebox, fake_brew, fake_mail=fake_mail) as client:
+        rec_id = upload(client, name="周会.m4a")
+        r = wait_for(client, rec_id, settled)
+
+    # 没配发信服务也不影响摘要；mail_error 保持为空，发信服务一次都没被调用
+    assert r["status"] == "ready"
+    assert r["summary"] == SUMMARY
+    assert r["mail_error"] is None
+    assert fake_mail.sent == []
+
+
+@pytest.mark.parametrize("reply_status", ["sent", "pending"])
+def test_accepted_notification_clears_mail_error(summary_settings, fake_beebox, fake_brew, fake_mail, reply_status):
+    # pending 是发信服务当场没发出、之后自己重试：对 home 来说已经交出去了
+    fake_mail.reply_status = reply_status
+    with start_home(notify_settings(summary_settings), fake_beebox, fake_brew, fake_mail=fake_mail) as client:
+        rec_id = upload(client, name="周会.m4a")
+        r = wait_for(client, rec_id, settled)
+
+    assert r["status"] == "ready"
+    assert r["mail_error"] is None
+    assert len(fake_mail.sent) == 1
+
+
+@pytest.mark.parametrize("failure, expected", [
+    ("connect", "连不上发信服务"),
+    ("timeout", "发信服务超时"),
+    (401, "HTTP 401"),
+    (403, "HTTP 403"),
+    (500, "HTTP 500"),
+    (503, "HTTP 503"),
+])
+def test_notify_failure_keeps_summary_and_exposes_mail_error(summary_settings, fake_beebox, fake_brew, fake_mail,
+                                                             failure, expected):
+    if failure == "connect":
+        fake_mail.connect_error = True
+    elif failure == "timeout":
+        fake_mail.timeout = True
+    else:
+        fake_mail.status_code = failure
+    with start_home(notify_settings(summary_settings), fake_beebox, fake_brew, fake_mail=fake_mail) as client:
         rec_id = upload(client, name="周会.m4a")
         r = wait_for(client, rec_id, settled)
 
         assert r["status"] == "ready"
         assert steps(client, rec_id)["summarize"] == "done"
-        assert r["summary"] == fake_model.summary_reply
-        assert r["mail_error"]
+        assert r["summary"] == SUMMARY
+        assert expected in r["mail_error"]
         assert client.get(f"/recordings/{rec_id}/transcript", headers=AUTH).status_code == 200
+    # 不排队、不重试：失败也只调用过一次（连不上、超时的那次没到达假的发信服务）
+    assert len(fake_mail.sent) == (0 if failure in ("connect", "timeout") else 1)
 
 
-# ---- 模型失败与重试 ----
+def test_finish_time_is_written_in_beijing_time():
+    from datetime import datetime, timezone
+
+    from home_service.notify import beijing_time
+
+    assert beijing_time(datetime(2026, 11, 28, 6, 32, tzinfo=timezone.utc)) == "2026 年 11 月 28 日（周六）14:32"
+    # 跨过北京时间零点：日期和星期都按北京算
+    assert beijing_time(datetime(2026, 11, 29, 16, 5, tzinfo=timezone.utc)) == "2026 年 11 月 30 日（周一）00:05"
 
 
-def test_model_failure_fails_summarize_step_and_retry_redoes_it(summary_settings, fake_beebox, fake_model):
-    fake_model.fail = True
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
+def test_notify_env_names_are_read(monkeypatch, tmp_path):
+    base_env(monkeypatch, tmp_path, HOME_NOTIFY_URL="https://remind.example.test/", HOME_NOTIFY_TOKEN="nt")
+    s = Settings.from_env()
+    assert (s.notify_url, s.notify_token) == ("https://remind.example.test", "nt")
+
+
+def test_notify_url_with_path_is_rejected_at_startup(monkeypatch, tmp_path):
+    base_env(monkeypatch, tmp_path, HOME_NOTIFY_URL="https://remind.example.test/notifications",
+             HOME_NOTIFY_TOKEN="nt")
+    with pytest.raises(ValueError, match="HOME_NOTIFY_URL"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("extra", [{"HOME_NOTIFY_URL": "https://remind.example.test"}, {"HOME_NOTIFY_TOKEN": "nt"}])
+def test_half_configured_notify_is_rejected(monkeypatch, tmp_path, extra):
+    base_env(monkeypatch, tmp_path, **extra)
+    with pytest.raises(RuntimeError, match="HOME_NOTIFY_URL 和 HOME_NOTIFY_TOKEN"):
+        Settings.from_env()
+
+
+def test_old_smtp_env_only_warns(monkeypatch, tmp_path, caplog):
+    base_env(monkeypatch, tmp_path, HOME_SMTP_HOST="smtp.example.com", HOME_SMTP_PASSWORD="old-secret",
+             HOME_MAIL_TO="me@example.com")
+    s = Settings.from_env()
+    assert s.notify_url == ""
+    assert "HOME_MAIL_TO / HOME_SMTP_HOST / HOME_SMTP_PASSWORD 已不再使用" in caplog.text
+    assert "old-secret" not in caplog.text
+
+
+# ---- Brew 失败与重试 ----
+
+
+@pytest.mark.parametrize("code", ["MODEL_UNREACHABLE", "MODEL_UNAUTHORIZED", "MODEL_UPSTREAM_ERROR",
+                                  "MODEL_BAD_RESPONSE"])
+def test_model_failure_fails_summarize_step_and_retry_redoes_it(summary_settings, fake_beebox, fake_brew, code):
+    fake_brew.script = ["queued", "failed"]
+    fake_brew.fail_code = code
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
         rec_id = upload(client, name="周会.m4a")
         r = wait_for(client, rec_id, settled)
 
         assert r["status"] == "failed"
         assert steps(client, rec_id)["summarize"] == "failed"
-        assert r["error_code"] == "MODEL_UPSTREAM_ERROR"
+        assert r["error_code"] == code
+        assert r["retryable"] is True
         assert client.get(f"/recordings/{rec_id}/transcript", headers=AUTH).status_code == 409
 
-        fake_model.fail = False
+        fake_brew.script = ["queued", "running", "succeeded"]
         assert client.post(f"/recordings/{rec_id}/retry", headers=AUTH).status_code == 202
         r = wait_for(client, rec_id, settled)
         assert r["status"] == "ready"
-        assert r["summary"] == fake_model.summary_reply
+        assert r["summary"] == SUMMARY
         assert r["summary_type"] == "会议"
         assert r["error_code"] is None
+        # 重试只重做摘要：转写不再提交，Brew 收到第二个摘要任务
+        assert fake_beebox.count("POST", "/v1/jobs", exact=True) == 1
+        assert len(fake_brew.submitted) == 2
+
+
+def test_unreachable_brew_fails_summarize_step_and_retry_works(summary_settings, fake_beebox, fake_brew):
+    with start_home(summary_settings, fake_beebox, fake_brew, brew_transport=httpx.MockTransport(refuse)) as client:
+        rec_id = upload(client, name="周会.m4a")
+        r = wait_for(client, rec_id, settled)
+
+        assert r["status"] == "failed"
+        assert steps(client, rec_id)["summarize"] == "failed"
+        assert steps(client, rec_id)["transcribe"] == "done"
+        assert r["error_code"] == "BREW_UNREACHABLE"
+        assert r["retryable"] is True
+
+    # Brew 恢复后（换成能连上的 transport 重启服务）重试，摘要补上
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
+        assert client.post(f"/recordings/{rec_id}/retry", headers=AUTH).status_code == 202
+        r = wait_for(client, rec_id, settled)
+        assert r["status"] == "ready"
+        assert r["summary"] == SUMMARY
 
 
 # ---- 重新总结 ----
 
 
-def test_resummarize_overwrites_summary_but_keeps_transcript_bytes(client, fake_model):
+def test_resummarize_overwrites_summary_but_keeps_transcript_bytes(client, fake_brew):
     rec_id = upload(client, name="周会.m4a")
     wait_for(client, rec_id, settled)
     before = client.get(f"/recordings/{rec_id}/transcript", headers=AUTH).json()
-    fake_model.summary_reply = "## 原话\n\n「这个点子得记下来。」"
+    fake_brew.reply_markdown = "## 原话\n\n「这个点子得记下来。」"
 
     r = client.post(f"/recordings/{rec_id}/resummarize", headers=AUTH, json={"type": "口述灵感"})
 
     assert r.status_code == 200
     assert r.json()["summary_type"] == "口述灵感"
-    assert r.json()["summary"] == fake_model.summary_reply
+    assert r.json()["summary"] == fake_brew.reply_markdown
     after = client.get(f"/recordings/{rec_id}/transcript", headers=AUTH).json()
     assert after["markdown"] == before["markdown"] == MD
     assert after["srt"] == before["srt"] == SRT
-    assert after["summary"] == fake_model.summary_reply
+    assert after["summary"] == fake_brew.reply_markdown
     assert after["summary_type"] == "口述灵感"
-    # 重新总结只调一次模型（跳过类型判断），用的是指定类型的提示词
-    assert len(fake_model.requests) == 3
-    assert "原话" in fake_model.prompts[-1]
+    # 重新总结提交一个带 type 的 summary 任务
+    assert fake_brew.submitted[-1] == {"kind": "summary", "type": "口述灵感",
+                                       "materials": [{"kind": "transcript", "content": MD}]}
 
 
-def test_resummarize_rejects_unknown_type(client, fake_model):
+def test_resummarize_rejects_unknown_type(client, fake_brew):
     rec_id = upload(client, name="周会.m4a")
     wait_for(client, rec_id, settled)
 
@@ -369,12 +369,13 @@ def test_resummarize_rejects_unknown_type(client, fake_model):
 
     assert r.status_code == 400
     assert r.json()["error_code"] == "TYPE_INVALID"
-    assert client.get(f"/recordings/{rec_id}", headers=AUTH).json()["summary"] == fake_model.summary_reply
+    assert client.get(f"/recordings/{rec_id}", headers=AUTH).json()["summary"] == SUMMARY
+    assert len(fake_brew.submitted) == 1
 
 
-def test_resummarize_rejected_before_ready(fake_beebox, summary_settings, fake_model):
+def test_resummarize_rejected_before_ready(fake_beebox, summary_settings, fake_brew):
     fake_beebox.hold = True
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
         rec_id = upload(client, name="周会.m4a")
         wait_for(client, rec_id, lambda r: r["steps"][1]["status"] == "running")
 
@@ -384,24 +385,24 @@ def test_resummarize_rejected_before_ready(fake_beebox, summary_settings, fake_m
         assert r.json()["error_code"] == "NOT_READY"
 
 
-def test_resummarize_model_failure_keeps_old_summary(summary_settings, fake_beebox, fake_model):
-    with start_home(summary_settings, fake_beebox, fake_model) as client:
+def test_resummarize_model_failure_keeps_old_summary(summary_settings, fake_beebox, fake_brew):
+    with start_home(summary_settings, fake_beebox, fake_brew) as client:
         rec_id = upload(client, name="周会.m4a")
         wait_for(client, rec_id, settled)
-        fake_model.fail = True
+        fake_brew.script = ["failed"]
 
         r = client.post(f"/recordings/{rec_id}/resummarize", headers=AUTH, json={"type": "课程讲座"})
 
         assert r.status_code == 502
         assert r.json()["error_code"] == "MODEL_UPSTREAM_ERROR"
         body = client.get(f"/recordings/{rec_id}/transcript", headers=AUTH).json()
-        assert body["summary"] == fake_model.summary_reply
+        assert body["summary"] == SUMMARY
         assert body["summary_type"] == "会议"
 
 
-def test_resummarize_without_model_key_is_unavailable(summary_settings, fake_beebox, fake_model):
-    settings = replace(summary_settings, opencode_api_key="")
-    with start_home(settings, fake_beebox, fake_model) as client:
+def test_resummarize_without_brew_is_unavailable(summary_settings, fake_beebox, fake_brew):
+    settings = replace(summary_settings, brew_base_url="", brew_token="")
+    with start_home(settings, fake_beebox, fake_brew) as client:
         rec_id = upload(client, name="周会.m4a")
         wait_for(client, rec_id, settled)
 
@@ -409,7 +410,7 @@ def test_resummarize_without_model_key_is_unavailable(summary_settings, fake_bee
 
         assert r.status_code == 503
         assert r.json()["error_code"] == "SUMMARY_UNAVAILABLE"
-        assert len(fake_model.requests) == 0
+        assert fake_brew.requests == []
 
 
 # ---- 老库迁移 ----
@@ -437,11 +438,11 @@ def make_old_db(path):
     db.close()
 
 
-def test_old_database_gets_new_columns_without_losing_data(summary_settings, fake_beebox, fake_model, tmp_path):
+def test_old_database_gets_new_columns_without_losing_data(summary_settings, fake_beebox, fake_brew, tmp_path):
     old_db = tmp_path / "old.sqlite3"
     make_old_db(old_db)
     settings = replace(summary_settings, db_path=old_db)
-    with start_home(settings, fake_beebox, fake_model) as client:
+    with start_home(settings, fake_beebox, fake_brew) as client:
         listing = client.get("/recordings", headers=AUTH)
         assert listing.status_code == 200
         [rec] = listing.json()["recordings"]
@@ -457,24 +458,10 @@ def test_old_database_gets_new_columns_without_losing_data(summary_settings, fak
         r = client.post("/recordings/old-1/resummarize", headers=AUTH, json={"type": "课程讲座"})
         assert r.status_code == 200
         assert r.json()["summary_type"] == "课程讲座"
-        assert r.json()["summary"] == fake_model.summary_reply
+        assert r.json()["summary"] == SUMMARY
 
     check = sqlite3.connect(old_db)
     row = check.execute("SELECT filename, transcript_md, transcript_srt, summary_type FROM recordings"
                         " WHERE id = 'old-1'").fetchone()
     check.close()
     assert row == ("旧录音.m4a", MD, SRT, "课程讲座")
-
-
-def test_smtp_tls_uses_certifi_roots(monkeypatch):
-    """SMTP 的 TLS 用 certifi 的根证书（uv 装的 Python 在 macOS 上读不到系统根证书）。"""
-    import certifi
-    import ssl
-
-    from home_service import mailer
-
-    seen = []
-    real = ssl.create_default_context
-    monkeypatch.setattr(mailer.ssl, "create_default_context", lambda **kw: seen.append(kw) or real(**kw))
-    mailer._tls_context()
-    assert seen == [{"cafile": certifi.where()}]

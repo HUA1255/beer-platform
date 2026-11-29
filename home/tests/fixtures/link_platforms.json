@@ -1,0 +1,40 @@
+{
+  "_comment": "平台清单的共用样例（#64）。home 的 tests/test_links.py 和 Beer 的 test/link-platforms.test.js 都读这个文件：platforms 是 GET /links/platforms 的预期返回（也是 Beer 内置清单的预期内容），samples 是样例链接和应该命中的平台 key（null 表示不在清单里，Beer 照旧处理）。",
+  "platforms": [
+    {"key": "bilibili", "name": "B 站", "hosts": ["bilibili.com", "b23.tv"], "path": null},
+    {"key": "youtube", "name": "YouTube", "hosts": ["youtube.com", "youtu.be"], "path": null},
+    {"key": "x", "name": "X", "hosts": ["x.com", "twitter.com"], "path": "^/[A-Za-z0-9_]+/status/[0-9]+/?$"},
+    {"key": "zhihu", "name": "知乎", "hosts": ["zhihu.com"], "path": "^/zvideo/[0-9]+(/|$)"},
+    {"key": "xiaohongshu", "name": "小红书", "hosts": ["xiaohongshu.com", "rednote.com", "xhslink.com", "xhslink.cn"], "path": null}
+  ],
+  "samples": [
+    ["https://www.bilibili.com/video/BV1xx411c7mD", "bilibili"],
+    ["https://m.bilibili.com/video/BV1xx411c7mD?p=2", "bilibili"],
+    ["https://b23.tv/abc123", "bilibili"],
+    ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube"],
+    ["https://youtu.be/dQw4w9WgXcQ", "youtube"],
+    ["http://WWW.YouTube.com/shorts/abc", "youtube"],
+    ["https://x.com/jack/status/20", "x"],
+    ["https://twitter.com/jack/status/20/", "x"],
+    ["https://mobile.x.com/some_user/status/1234567890?s=20", "x"],
+    ["https://x.com/jack", null],
+    ["https://x.com/jack/status/20/photo/1", null],
+    ["https://x.com/search?q=ai", null],
+    ["https://x.com/i/web/status/20", null],
+    ["https://www.zhihu.com/zvideo/1234567890123456789", "zhihu"],
+    ["https://www.zhihu.com/zvideo/123/", "zhihu"],
+    ["https://www.zhihu.com/question/123/answer/456", null],
+    ["https://zhuanlan.zhihu.com/p/123456", null],
+    ["https://www.zhihu.com/zvideo/abc", null],
+    ["https://www.xiaohongshu.com/explore/68a1b2c3d4e5f60718293a4b?xsec_token=abc", "xiaohongshu"],
+    ["https://www.xiaohongshu.com/discovery/item/68a1b2c3d4e5f60718293a4b", "xiaohongshu"],
+    ["https://www.rednote.com/explore/68a1b2c3d4e5f60718293a4b", "xiaohongshu"],
+    ["http://xhslink.com/a/AbCdEf", "xiaohongshu"],
+    ["https://xhslink.cn/m/AbCdEf", "xiaohongshu"],
+    ["https://vimeo.com/123", null],
+    ["https://notbilibili.com/video/1", null],
+    ["https://bilibili.com.evil.example/video/1", null],
+    ["ftp://www.bilibili.com/video/1", null],
+    ["https://example.com/article", null]
+  ]
+}

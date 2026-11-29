@@ -14,6 +14,9 @@
 //   Obsidian 的 ![[图片]] / ![[图片|300]] / ![[图片|说明]] 按 library.findAsset 的规则在库里找
 //   （笔记所在文件夹 → 库根 → 整个库按文件名），上传后换成标准的 ![说明](地址)。
 //   有一张 ![[图片]] 找不到就整篇不发（422 image_missing），一张图都不传。主稿正文不改。
+// - 外链图片 ![说明](https://...)（#61）：先全部下载（remote-images.js：不带 Referer、拒绝内网地址），
+//   全部成功后才开始上传；按内容哈希命名，同一张图只传一次，再换成图床地址。代码块 / 行内代码里的、
+//   已经在自己图床上的不动。有一张下载失败就整篇不发（422 image_download_failed），一张图都不传。
 // - Rin 博客接口：POST {rinApiBase}/api/feed 新建文章，POST {rinApiBase}/api/storage 上传图片，
 //   用钥匙串里的 `rin-admin-username` / `rin-admin-password` 调 POST {rinApiBase}/api/auth/login
 //   换管理员令牌（JWT，Rin 签 24 小时）。令牌只存在内存里：快过期时提前重新登录，
@@ -34,6 +37,7 @@ import { PLATFORMS, bodyOf, diffLineList } from './versions.js'
 import { preparePackages } from './publish-packages.js'
 import { versionEdited } from '../platform-versions.js'
 import { localDateTime } from '../dates.js'
+import { downloadRemoteImages, findRemoteImages, ownImageHosts, replaceRemoteImages } from './remote-images.js'
 
 export const PUBLISHABLE_STATUSES = [STATUS_FINAL, STATUS_CONFIRMED]
 export const RECORD_FILE = '发布记录.md'
@@ -231,10 +235,26 @@ async function publishToRin(ctx, article) {
   // 先拿到令牌：账号密码缺失或登录失败时，一张图片都不上传。
   await rinToken(ctx, base)
 
+  // 上传任何图片前，先确认 ![[图片]] 都找得到、外链图片都下载得到。
   const embeds = await resolveEmbeds(ctx, article)
+  const remote = findRemoteImages(article.body, ownImageHosts(ctx.config))
+  const downloads = await downloadRemoteImages(ctx, remote.map(image => image.url))
+
   const uploaded = new Map() // 磁盘路径 → url，同一张图只传一次
   const images = await uploadImages(ctx, base, article, uploaded)
-  let content = article.body
+
+  // 外链图片按内容哈希命名：不同地址指向同一张图时也只传一次。先按位置换外链，
+  // 后面的 ![[...]] / images/ 替换不会碰到它们。
+  const byHash = new Map()
+  for (const [url, image] of downloads) {
+    if (!byHash.has(image.hash)) {
+      const name = image.hash.slice(0, 16) + image.ext
+      const stored = await uploadBytes(ctx, base, image.bytes, image.type, name, name)
+      byHash.set(image.hash, stored)
+      images.push({ name, url: stored, source: url })
+    }
+  }
+  let content = replaceRemoteImages(article.body, remote, url => byHash.get(downloads.get(url)?.hash))
   for (const embed of embeds) {
     let url = uploaded.get(embed.file)
     if (!url) {
@@ -291,8 +311,12 @@ async function uploadImages(ctx, base, article, uploaded) {
 
 async function uploadImage(ctx, base, file, name, key) {
   const bytes = await readFile(file)
+  return uploadBytes(ctx, base, bytes, IMAGE_TYPES[extname(name).toLowerCase()], name, key)
+}
+
+async function uploadBytes(ctx, base, bytes, type, name, key) {
   const form = new FormData()
-  form.append('file', new Blob([bytes], { type: IMAGE_TYPES[extname(name).toLowerCase()] }), name)
+  form.append('file', new Blob([bytes], { type }), name)
   form.append('key', key)
   const res = await rinFetch(ctx, base, '/api/storage', { method: 'POST', body: form })
   const data = await readJson(res)

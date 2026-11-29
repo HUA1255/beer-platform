@@ -418,6 +418,8 @@ test('取回：把 ready 的录音写成素材条目（开头属性、文字稿�
     'GET /recordings?status=ready',
     'GET /recordings/rec-1/transcript',
     'POST /recordings/rec-1/stored',
+    // 家里交回的链接（#64）：再看一眼失败的记录
+    'GET /recordings?status=failed',
   ])
   assert.ok(home.requests.every(r => r.headers.authorization === `Bearer ${HOME_KEY}`))
 })
@@ -618,7 +620,7 @@ test('删除：转发给家里 DELETE，成功后清掉本机音频缓存里这�
   const res = await beer.api('DELETE', '/recordings/rec-del')
 
   assert.equal(res.status, 200)
-  assert.deepEqual(res.body, { deleted: true, id: 'rec-del', cacheCleared: true })
+  assert.deepEqual(res.body, { deleted: true, id: 'rec-del', cacheCleared: true, trashed: [] })
   assert.deepEqual(await cachedAudio(beer), [])
   const index = JSON.parse(await readFile(join(beer.dataDir, 'audio-cache', 'audio-cache.json'), 'utf8'))
   assert.deepEqual(index.entries.filter(e => e.id === 'rec-del'), [])
@@ -630,7 +632,7 @@ test('删除：转发给家里 DELETE，成功后清掉本机音频缓存里这�
 test('删除：家里 404 / 409 按原状态码和错误码透传，本机缓存不动', async t => {
   const home = await startFake(t, {
     'POST /recordings': () => ({ status: 201, body: recView({ id: 'rec-ok', filename: '周会.m4a' }) }),
-    'DELETE /recordings/rec-ok': () => ({ status: 409, body: { detail: '只能删除失败的录音', error_code: 'NOT_FAILED' } }),
+    'DELETE /recordings/rec-ok': () => ({ status: 409, body: { detail: '这条还在处理，等它完成或失败后再删', error_code: 'STILL_RUNNING' } }),
     'DELETE /recordings/nope': () => ({ status: 404, body: { detail: '没有这条录音', error_code: 'NOT_FOUND' } }),
   })
   const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
@@ -638,13 +640,56 @@ test('删除：家里 404 / 409 按原状态码和错误码透传，本机缓存
 
   const busy = await beer.api('DELETE', '/recordings/rec-ok')
   assert.equal(busy.status, 409)
-  assert.equal(busy.body.error.code, 'NOT_FAILED')
-  assert.equal(busy.body.error.message, '只能删除失败的录音')
+  assert.equal(busy.body.error.code, 'STILL_RUNNING')
+  assert.equal(busy.body.error.message, '这条还在处理，等它完成或失败后再删')
   assert.equal((await cachedAudio(beer)).length, 1, '家里拒绝删除时缓存要留着')
 
   const missing = await beer.api('DELETE', '/recordings/nope')
   assert.equal(missing.status, 404)
   assert.equal(missing.body.error.code, 'NOT_FOUND')
+})
+
+test('删除已入库的录音（#75）：对应素材条目移到回收站，别的条目不动，能恢复', async t => {
+  const mine = '内容库/素材/2026-11-05-周会'
+  const other = '内容库/素材/2026-11-04-别的'
+  const home = await startFake(t, { 'DELETE /recordings/rec-a': () => ({ status: 204, body: undefined }) })
+  const beer = await startBeer(t, {
+    vault: {
+      [mine + '/index.md']: '---\n类型: 会议\n录音编号: rec-a\n---\n\n摘要\n',
+      [mine + '/transcript.md']: '# 周会\n',
+      [other + '/index.md']: '---\n类型: 会议\n录音编号: rec-b\n---\n\n摘要\n',
+    },
+    config: { homeApiBase: home.url },
+    secrets: { 'home-api-key': HOME_KEY },
+  })
+
+  const res = await beer.api('DELETE', '/recordings/rec-a')
+
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.trashed, [{ path: mine, trashedTo: '.trash/' + mine }])
+  const files = (await listFiles(beer.vault)).map(f => f.replaceAll('\\', '/'))
+  assert.ok(files.includes('.trash/' + mine + '/transcript.md'))
+  assert.ok(!files.some(f => f.startsWith(mine + '/')), '原位置不该再有这个条目')
+  assert.ok(files.includes(other + '/index.md'), '别的录音的条目不动')
+
+  const [item] = (await beer.api('GET', '/trash')).body.items
+  assert.equal((await beer.api('POST', '/trash/restore', { id: item.id })).status, 200)
+  assert.ok((await listFiles(beer.vault)).map(f => f.replaceAll('\\', '/')).includes(mine + '/index.md'))
+})
+
+test('删除：家里拒绝时素材条目原样留着', async t => {
+  const mine = '内容库/素材/2026-11-05-周会'
+  const home = await startFake(t, {
+    'DELETE /recordings/rec-a': () => ({ status: 409, body: { detail: '这条还在处理，等它完成或失败后再删', error_code: 'STILL_RUNNING' } }),
+  })
+  const beer = await startBeer(t, {
+    vault: { [mine + '/index.md']: '---\n录音编号: rec-a\n---\n' },
+    config: { homeApiBase: home.url },
+    secrets: { 'home-api-key': HOME_KEY },
+  })
+
+  assert.equal((await beer.api('DELETE', '/recordings/rec-a')).status, 409)
+  assert.deepEqual((await listFiles(beer.vault)).map(f => f.replaceAll('\\', '/')), [mine + '/index.md'])
 })
 
 test('删除：家里连不上时返回「家里暂时连不上」', async t => {

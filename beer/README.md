@@ -56,8 +56,10 @@ beer/
 | `PUT /api/beer/materials/tags` `{ tags }` | 覆盖写回标签表（去重、去首尾空白；空标签 / 换行等控制字符 / 方括号 / 逗号 / 超长 → 400，最多 100 个）。只重写 `## 标签` 下面的列表，文件其余内容保留 |
 | `POST /api/beer/materials/tags` `{ tag }` 或 `{ tags }` | 往标签表末尾追加（已有的不重复加），回完整的 `{ tags }` |
 | `POST /api/beer/materials` `{ title, type?, tags?, content?, status?, source? }` | 手动新建素材：写 `内容库/素材/<YYYY-MM-DD>-<安全名称>/index.md`，同名自动加 `-2`；标签必须在标签表里（400 `tag_unknown`）→ 201 `{ entry }` |
+| `POST /api/beer/materials/delete` `{ path }` | 删除素材（#75）：`path` 是列表里的 `entry.path`。`内容库/素材/<条目>/index.md` 把整个条目文件夹移到回收站，直接放在素材文件夹下的 `*.md` 移那个文件；标签表、说明和别处的路径 → 400 `material_path_invalid`。不动家里的录音记录 → `{ path, trashed, trashedTo }` |
 | `POST /api/beer/materials/init` | 建出 `内容库/素材/标签表.md` 和 `内容库/素材/说明.md`（已存在的不动），回路径和当前标签 |
-| `POST /api/beer/materials/import/url` `{ url, title?, tags?, type? }` | 抓网页写素材：文章抓正文（去掉 script/style/nav/header/footer/aside，优先 `<article>`，最多 200k 字符）；B 站和 YouTube 的视频链接交给家里转写（#34）→ **202 `{ video }`**（家里的录音视图，`kind: 'video'`），不当场写条目，转写完由录音分页取回写成「视频」条目，家里连不上 → 502 `home_unreachable`，不排队；Vimeo、抖音等其他视频站只存标题和简介。20 秒超时、普通 UA；抓取失败 → 502 `fetch_failed`，不写半成品；标签不在表里 → 400 `tag_unknown`，什么都不写 |
+| `POST /api/beer/materials/import/url` `{ url, title?, tags?, type?, prefer? }` | 抓网页写素材：文章抓正文（去掉 script/style/nav/header/footer/aside，优先 `<article>`，最多 200k 字符）；`url` 也可以是整段分享文字，取其中第一个 http(s) 链接（#64）；平台清单里的链接（#64，见下文「视频链接」）交给家里转写 → **202 `{ video }`**（家里的录音视图，`kind: 'video'`），不当场写条目，转写完由录音分页取回写成「视频」条目，家里连不上 → 502 `home_unreachable`，不排队；视频的 `prefer` 不传就是 `asr`（本地转录，#67），`platform` 用平台字幕，其他值 → 400 `prefer_invalid`；Vimeo、抖音等其他视频站只存标题和简介。20 秒超时、普通 UA；抓取失败 → 502 `fetch_failed`，不写半成品；标签不在表里 → 400 `tag_unknown`，什么都不写。带 `platformOnly: true`（录音分页的链接框）时清单以外的链接 → 400 `url_not_platform`，不抓页面 |
+| `GET /api/beer/links/platforms` | 当前用的平台清单 `{ platforms: [{ key, name, hosts, path }] }`：家里的 `GET /links/platforms`，读不到时是内置副本（#64） |
 | `POST /api/beer/materials/import/file` `{ filePath, title?, type?, tags?, summary? }` | 导入本地图片（jpg/jpeg/png/gif/webp/avif）或 PDF：原文件保留文件名复制进条目文件夹，`index.md` 写 `类型: 图片\|PDF`、`原件:`、`来源: 本地文件`；没有 `summary` 时正文写「（待补充）」。只接受存在且后缀受支持的绝对路径，其他 → 400 |
 | `POST /api/beer/materials/import/text` `{ title, content, tags?, type? }` | 文字素材：写 `类型: 文字`，正文就是 `content`；标题或正文为空 → 400 |
 | `GET /api/beer/quota` | opencode go 三个限额 `{ checkedAt, limits: [{ window: '5h'\|'week'\|'month', label, percent, state, resetsAt }] }`；失败见下文「opencode go 限额接口」 |
@@ -66,7 +68,7 @@ beer/
 | `GET /api/beer/recordings/:id` | 转发单条录音视图（五步 `steps`、`progress`、`error_code`，以及 `summary`、`summary_type`、`mail_error`） |
 | `GET /api/beer/recordings/:id/transcript` | 转发 `{ id, filename, markdown, srt, summary, summary_type }`；没就绪 → 409 `NOT_READY` |
 | `POST /api/beer/recordings/:id/retry` | 转发重试；没失败 → 409 `NOT_FAILED` |
-| `DELETE /api/beer/recordings/:id` | 转发删除，只能删失败的录音（其他状态 → 409 `NOT_FAILED`，不存在 → 404 `NOT_FOUND`）；NAS 原件保留，成功后清本机 `audio-cache/` 里这一条，返回 `{ deleted, id, cacheCleared }` |
+| `DELETE /api/beer/recordings/:id` | 转发删除，失败和已完成的录音都能删（#75；还在处理 → 409 `STILL_RUNNING`，不存在 → 404 `NOT_FOUND`）；NAS 原件保留。家里删成功后，把 `录音编号:` 对得上的素材条目移到回收站，再清本机 `audio-cache/` 里这一条，返回 `{ deleted, id, cacheCleared, trashed: [{ path, trashedTo }] }`；家里拒绝或连不上时条目和缓存都不动 |
 | `POST /api/beer/recordings/:id/summarize` `{ type }` | 转给家里 `POST /recordings/{id}/resummarize`，按 `会议` / `口述灵感` / `课程讲座` 重做摘要并覆盖原摘要（文字稿、srt 不动），返回家里的录音视图，另加 `entryUpdated: <路径> \| null`：这条录音已经入库时，同步素材条目的 `类型:` 和摘要正文（`transcript.md` / `transcript.srt` 不动）；没入库就只返回家里结果，不建条目。家里连不上 → 502 `home_unreachable`；家里自己的 400 `TYPE_INVALID` / 409 `NOT_READY` 原样透传 |
 | `POST /api/beer/recordings/sync` | 取回家里 `status=ready` 的结果，写成 `内容库/素材/<日期>-<名称>/`（`index.md`、`transcript.md`、`transcript.srt`），再对每条调 `POST /recordings/{id}/stored`。返回 `{ imported: [{ id, filename, path }], skipped: [{ id, filename, path }] }`；重复调用不重写、不覆盖（按 `index.md` 的 `录音编号:` 判断） |
 | `GET /api/beer/recordings/:id/audio` | 播放录音原件：本机上传过的直接读缓存，本地没有再向家里 `GET /recordings/{id}/audio` 下载到数据目录的 `audio-cache/`。返回音频字节，`content-type` 按扩展名给；支持 `Range`（206 + `Content-Range` + `Accept-Ranges: bytes`）。家里连不上 → 502 `home_unreachable`，家里的错误码按原状态透传 |
@@ -92,7 +94,7 @@ beer/
 | `POST /api/beer/topics/articles` `{ title, why?, materials?, skipMissing? }` | 建选题（选角度或手动新建）：用文章模块新建状态为「选题」的文章，正文 `# <标题>`（有 `why` 时下面加一行 `> 为什么值得写：…`），frontmatter 写 `素材:`（`[[库内路径]]` 列表）→ 201 `{ path, title, status: '选题', materials, skipped }`。`skipMissing: true` 时对不上的素材跳过并列进 `skipped`，否则 400 `material_missing` |
 | `POST /api/beer/topics/materials` `{ path, materials }` | 把多选素材合并进状态为「选题」的文章的 `素材:` 字段（去重）；正文和其余 frontmatter 逐字不动，素材一侧不写反向记录。非「选题」→ 409 `article_not_topic`；素材不存在 → 400 `material_missing` |
 | `GET /api/beer/topics/discuss?angle=&why=` | 和 AI 讨论某个角度：回 `{ prompt }`（带当天简报全文和角度），由面板放进对话草稿；**不调模型** |
-| `POST /api/beer/publish/confirm` `{ path }` | 确认发布：`成稿` 先把状态改成 `已确认`，`已确认` 直接重跑发布。发布时逐张上传条目 `images/` 下的图片（`POST {rinApiBase}/api/storage`，multipart `file` + `key`=文件名），把正文里的 `images/x.png` / `./images/x.png` 换成返回的 `url`；Obsidian 的 `![[图片]]` / `![[图片\|300]]` / `![[图片\|说明]]` 按预览同一规则在库里找（笔记文件夹 → 库根 → 全库按文件名），上传（key 里空格换 `-`）后换成 `![说明](url)`，有一张找不到就 422 `image_missing`、一张图都不传；再 `POST {rinApiBase}/api/feed`（`Authorization: Bearer <自动登录拿到的令牌>`，JSON `{ title, content, summary?, draft: false, listed: true, tags: [] }`）。成功后状态改 `已发布`，往条目里的 `发布记录.md` 追加 `- <YYYY-MM-DD HH:mm> Rin 博客 <链接或文章 id>`。成功后顺手为已有平台版本的 `知乎` / `小红书` 各准备一份发布包，回包带 `packages: [{ platform, text, images, packageDir, publishUrl }]`（没有平台版本文件的平台跳过；只读库、写 Beer 数据目录，**不向平台发请求**）；包准备失败回空数组和 `packageError`，不影响已经成功的发布。失败码：502 `rin_unreachable` / `rin_unauthorized` / `rin_upstream_error` / `rin_bad_response`，没令牌 503 `rin_no_token`，没配地址 503 `rin_not_configured`；状态停在失败前（原状态或 `已确认`），不写发布记录。主稿只改 `状态:` / `状态时间:` 两行 |
+| `POST /api/beer/publish/confirm` `{ path }` | 确认发布：`成稿` 先把状态改成 `已确认`，`已确认` 直接重跑发布。发布时逐张上传条目 `images/` 下的图片（`POST {rinApiBase}/api/storage`，multipart `file` + `key`=文件名），把正文里的 `images/x.png` / `./images/x.png` 换成返回的 `url`；Obsidian 的 `![[图片]]` / `![[图片\|300]]` / `![[图片\|说明]]` 按预览同一规则在库里找（笔记文件夹 → 库根 → 全库按文件名），上传（key 里空格换 `-`）后换成 `![说明](url)`，有一张找不到就 422 `image_missing`、一张图都不传；外链图片 `![说明](https://...)` 先全部下载再转存到图床（见下文「发布」），有一张下载失败就 422 `image_download_failed`、一张图都不传；再 `POST {rinApiBase}/api/feed`（`Authorization: Bearer <自动登录拿到的令牌>`，JSON `{ title, content, summary?, draft: false, listed: true, tags: [] }`）。成功后状态改 `已发布`，往条目里的 `发布记录.md` 追加 `- <YYYY-MM-DD HH:mm> Rin 博客 <链接或文章 id>`。成功后顺手为已有平台版本的 `知乎` / `小红书` 各准备一份发布包，回包带 `packages: [{ platform, text, images, packageDir, publishUrl }]`（没有平台版本文件的平台跳过；只读库、写 Beer 数据目录，**不向平台发请求**）；包准备失败回空数组和 `packageError`，不影响已经成功的发布。失败码：502 `rin_unreachable` / `rin_unauthorized` / `rin_upstream_error` / `rin_bad_response`，没令牌 503 `rin_no_token`，没配地址 503 `rin_not_configured`；状态停在失败前（原状态或 `已确认`），不写发布记录。主稿只改 `状态:` / `状态时间:` 两行 |
 | `POST /api/beer/publish/retry` `{ path }` | 只对 `已确认` 的文章重跑发布；成功后同样改 `已发布` 并写记录。`已发布` / 没确认过的 → 409 `status_invalid` |
 | `POST /api/beer/publish/package` `{ path, platform }` | 准备知乎 / 小红书发布包（半自动发布）：`platform` 只能是 `知乎`、`小红书`，文章状态必须是 `已确认` 或 `已发布`（其他 → 409 `status_invalid`）。正文取条目里的 `<platform>.md` 并去掉 frontmatter（没有 → 409 `version_missing`）；条目 `images/` 下的 `.png/.jpg/.jpeg/.gif/.webp/.avif` 复制到 `{root}/publish-packages/<安全条目名>-<platform>/`（库外，先清空再建）。回 `{ platform, text, images: [{ name, source, copiedTo }], packageDir, publishUrl }`，`source` 是库内相对路径，`copiedTo` 是复制后的绝对路径。**服务端不登录、不提交、不向平台发任何请求** |
 | `POST /api/beer/publish/record` `{ path, platform, url }` | 用户确认已发布后填链接：`platform` 是 `知乎` / `小红书` / `Rin 博客`，`url` 必须是 http(s) 完整地址（否则 400 `url_invalid` / `platform_invalid`）。往条目 `发布记录.md` 追加 `- <YYYY-MM-DD HH:mm> <平台> <链接>`（不存在就新建，已有内容保留）；同平台同链接重复提交不重复追加（`appended: false`）。主稿状态是 `已确认` 时只改 `状态:` / `状态时间:` 两行成 `已发布`（带 baseVersion，冲突 → 409 `edit_conflict`）；已是 `已发布` 不重复改。回 `{ path, platform, url, status, record, appended }` |
@@ -125,7 +127,7 @@ beer/
 
 - `内容库/素材/<日期>-<名称>/index.md`（文件夹条目），以及直接放在 `内容库/素材/` 下的 `*.md`。`标签表.md`、`说明.md` 是配置文件，不算素材。
 - 开头 `---` 之间的属性读 `类型:`、`标签:`、`状态:`、`来源:`、`标题:`、`摘要:`（也认英文 `type` / `tags` / `status` / `source` / `title` / `summary`）。`标签:` 支持 `[a, b]`、下面缩进的 `- a`、以及 `a, b` 三种写法，解析在 `src/modules/library.js` 的 `parseFrontmatter`。
-- 标题依次取 `标题:`、正文第一个 `# `、文件夹名；`summary` 取 `摘要:` 或正文去掉标题后的前 120 字。
+- 标题依次取 `标题:`、正文第一个 `# `、文件夹名；`summary` 取 `摘要:` 或正文去掉标题和小标题行（`#` 到 `######` 开头的整行，如 `## 一句话概括`）后的前 120 字。
 - 默认类型集合：录音、链接、图片、文字、PDF、手动；`GET /materials` 会把现有条目里的类型并进来，`types` / `tags` 不受筛选影响。
 
 **标签表**固定在 `内容库/素材/标签表.md`，Beer 写出的格式是：
@@ -156,12 +158,12 @@ beer/
 - 条目格式：`内容库/素材/<YYYY-MM-DD>-<名称>/index.md`，开头属性至少 `标题:`、`类型:`、`标签:`、`状态: 待整理`、`来源:`、`日期:`；图片 / PDF 多一行 `原件: <原文件名>`。
 - 导入前先建出 `说明.md` 和 `标签表.md`（已有的不覆盖），说明文件写明条目格式、类型集合、支持的来源，以及「整理素材前必须先读这个文件」「标签只能从标签表里选」。
 - 标签一律先经 `assertKnownTags`；不在表里 → 400 `tag_unknown`，本次导入一个文件都不写。抓页面失败 → 502 `fetch_failed`，同样不写。
-- B 站和 YouTube（`bilibili.com`、`b23.tv`、`youtube.com`、`youtu.be`，含子域名）的链接不抓页面，交给家里 `POST /videos` 转出文字稿和摘要（#34），见下文「视频链接」。
+- 平台清单里的链接（B 站、YouTube、X 单条帖子、知乎 zvideo、小红书，#64）不抓页面，交给家里 `POST /links` 转出文字稿和摘要，见下文「视频链接」。
 - 其他视频站（`vimeo.com`、`douyin.com`）只保存 `og:title` / `<title>`、`og:description` / `meta description` 和链接，不抓正文，类型固定「链接」。
 - 本地文件只认图片（jpg/jpeg/png/gif/webp/avif）和 PDF；必须是存在的绝对路径。原文件按原文件名复制进条目文件夹，同名条目文件夹自动加 `-2`，绝不覆盖。
 - 导出的函数：`importUrl(ctx, body)`、`importFile(ctx, body)`、`createTextMaterial(ctx, body)`、`saveMaterial(ctx, args)`（AI 工具的执行逻辑）、`formatMaterialEntry(entry)`、`createSaveMaterialTool(defineTool, ctx)`。
 
-AI 工具 `beer_save_material` 在 `src/index.js` 里用 `ctx.inject(['tools'], ...)` 注册，`@deepseek-ai/dsh-tools` 用动态 `import()`（不写进依赖）。参数是 `title`（必填）、`type`（链接/视频/图片/PDF/文字/手动）、`tags`、`url`、`filePath`、`content`、`summary`；按字段选择导入方式，返回新条目路径和属性。B 站 / YouTube 链接（不填类型、填「链接」或「视频」）提交给家里，返回「已把视频交给家里转写，进度在录音分页」的说明；「视频」配其他站的链接 → 400 `url_invalid`。视频条目的标题用视频本身的标题，AI 给的标题和标签不带过去。工具描述要求 AI 先读 `内容库/素材/说明.md` 和标签表。
+AI 工具 `beer_save_material` 在 `src/index.js` 里用 `ctx.inject(['tools'], ...)` 注册，`@deepseek-ai/dsh-tools` 用动态 `import()`（不写进依赖）。参数是 `title`（必填）、`type`（链接/视频/图片/PDF/文字/手动）、`tags`、`url`、`filePath`、`content`、`summary`；按字段选择导入方式，返回新条目路径和属性。平台清单里的链接（不填类型、填「链接」或「视频」；`url` 可以是整段分享文字）提交给家里，返回「已把链接交给家里，进度在录音分页」的说明；「视频」配其他站的链接 → 400 `url_invalid`。工具说明里列出支持的平台和交回 Beer 的情况。视频条目的标题用视频本身的标题，AI 给的标题和标签不带过去。工具描述要求 AI 先读 `内容库/素材/说明.md` 和标签表。
 
 回收站（`src/modules/trash.js`）把原路径、删除时间、类型和大小记在 `.trash/.beer-trash.json` 清单里，恢复靠它，重启 Harness 后仍然有效。`.trash` 是隐藏文件夹，库列表里看不到。
 
@@ -188,10 +190,42 @@ AI 工具 `beer_save_material` 在 `src/index.js` 里用 `ctx.inject(['tools'], 
 - 已经写过的录音按条目开头属性里的 `录音编号:` 认出来，不再写、不覆盖；跳过时仍会补一次 `POST /recordings/{id}/stored`，保证「入库」一步完成。
 - 「在 Obsidian 打开」用本次运行里 sync 返回的条目路径拼 `obsidian://open?path=…`；重启后还没再取回过的录音没有路径映射，会提示先取回。「交给 AI 讨论」把摘要复制到剪贴板（宿主还没提供从分页往对话输入框写草稿的注入服务）。
 
-### 视频链接（#34）
+### 视频链接（#34、#64）
 
-- 提交：对话里让 AI 把 B 站 / YouTube 链接「整理到素材栏」（`beer_save_material`），或在录音分页的「粘贴 B 站 / YouTube 视频链接」框里提交；都走 `POST /api/beer/materials/import/url` → 家里 `POST /videos`。家里连不上直接报「家里暂时连不上」，不排队。
-- 录音分页里和录音排在一起：标题是视频标题（转写完之前是原链接），带「视频」chip，第一步叫「提交链接」；显示作者和文字来源（平台字幕 / 平台自动字幕 / 语音识别）。没有「播放」，换成「打开原链接」；失败可以重试、删除（视频没有 NAS 原件）。
+- 平台清单（#64）：哪些链接交给家里，以家里的 `GET /links/platforms` 为准（`src/link-platforms.js`）。第一次用到时读一次并缓存，读不到（家里没开、旧版本家里）就用内置清单，5 分钟后再试。内置清单是家里清单的离线副本，`test/link-platforms.test.js` 和家里的测试读同一份样例 `home/tests/fixtures/link_platforms.json`，改清单要两边一起改。现在是 B 站、YouTube、X 单条帖子（`/<用户>/status/<id>`）、知乎 zvideo（`/zvideo/<数字 id>`）、小红书（`xiaohongshu.com`、`rednote.com`、`xhslink.com`、`xhslink.cn`）；知乎文章、回答，X 主页不在清单里，照普通链接抓正文。
+- 提交：对话里让 AI 把链接「整理到素材栏」（`beer_save_material`），或在录音分页的链接框里提交；都走 `POST /api/beer/materials/import/url` → 家里 `POST /links`。可以粘小红书「复制链接」得到的整段分享文字，Beer 取出第一个 http(s) 链接。家里连不上直接报「家里暂时连不上」，不排队。
+- 交回 Beer（#64）：家里以 `NO_VIDEO_IN_POST`（没有视频的 X 帖子）结束的记录不能重试。取回（`POST /api/beer/recordings/sync`）时 Beer 再读一次 `GET /recordings?status=failed`，把这种记录按清单以外的链接存成「链接」条目（抓不到页面也写一条只有标题和链接的），开头属性带 `来源平台:` 和 `录音编号:`，写过的不再写；家里的失败记录留着，录音分页照常显示原因，不显示「重试」。sync 的返回里多一个 `handedBack: [{ id, code, path }]`（没有时不出现）。#64 交回的小红书图文笔记（`UNSUPPORTED_NOTE_KIND`）在 #65 改成由家里抓取，不再交回；之前留下的这种失败记录不处理。
+- 小红书链接在录音分页里先显示「提交链接」「解析」两步，解析后家里按笔记类型补上后面的步骤，分页按家里给的 `steps` 显示。
+
+### 小红书图文笔记（#65）
+
+- 家里把图文笔记（包括实况图）走 解析 → 抓取 → 读图 → 摘要 → 入库，带视频的混合笔记还有和抓取、读图并行的「排队」「转写」；家里视图里 `kind` 为 `note`（`note_kind` 是 `image` / `mixed`）。录音分页带「图文」chip，没有「播放」，换成「打开原链接」；摘要类型默认「图文」，可以改选后重新总结。cookie 失效时失败步骤显示「需要登录」，可以重试；混合笔记的一条分支失败后重试，只重跑那一条。
+- 取回时写成 `内容库/素材/<日期>-<笔记标题>/`：
+  ```
+  ---
+  标题: 周末散步
+  类型: 图文
+  摘要类型: 图文
+  状态: 待整理
+  来源: <原链接>
+  来源平台: 小红书
+  作者: 小林
+  发布时间: 2025-11-25 00:00
+  话题: [散步, 城市]
+  点赞: 1200
+  收藏: 34
+  评论: 5
+  分享: 3
+  录音编号: <家里的编号>
+  日期: 2026-11-26
+  ---
+
+  摘要正文
+  ```
+  `话题` 是小红书的话题，只存为属性，不进标签表；点赞、收藏、评论、分享是抓取时的数。同目录还有 `原文.md`（笔记正文加读出来的图上文字）和原图（`01.jpg` 等，经家里 `GET /recordings/{id}/files/{file_id}` 下载；实况图的短视频不存）；混合笔记另有 `transcript.md` / `transcript.srt`。某张图家里已经没有了（4xx）就跳过那张；家里出错（5xx）或连不上时整条先不写、不确认入库，下次取回再来。
+- 重新总结只改 `摘要类型:` 和正文，`类型: 图文` 不动。
+- 文字怎么来（#67）：默认本地转录，Beer 总是显式给家里带 `prefer: "asr"`；对话里用户明确要平台字幕（AI 工具传 `prefer: "platform"`），或录音分页勾上「用平台字幕」，才用平台字幕，视频没有字幕时自动改走本地转录。
+- 录音分页里和录音排在一起：标题是视频标题（转写完之前是原链接），带「视频」chip，第一步叫「提交链接」；显示作者和文字来源（平台字幕 / 平台自动字幕 / 本地转录；选了平台字幕但视频没有字幕时显示「本地转录（没有平台字幕）」，叫法由 `GET /api/beer/recordings` 补的 `text_source_label` 给出，旧记录照常显示）。没有「播放」，换成「打开原链接」；失败可以重试、删除（视频没有 NAS 原件）。
 - 摘要类型下拉多了「视频」，视频默认就是这一类，可以改成别的类型重新总结。
 - 取回写成的条目：
   ```markdown
@@ -201,6 +235,7 @@ AI 工具 `beer_save_material` 在 `src/index.js` 里用 `ctx.inject(['tools'], 
   摘要类型: 视频
   状态: 待整理
   来源: <原链接>
+  来源平台: B 站
   作者: <UP 主 / 频道>
   时长: 10:15
   文字来源: 平台字幕
@@ -331,7 +366,9 @@ DSH Desktop 对话里的 AI 可以直接调用三个工具，把「提交转录�
 发布分页（`publish`）是专用视图：左边列出状态为 `成稿`、`已确认` 的文章，右边显示主稿预览和每个平台版本的逐行对照（`same` 原样、`added` 平台版本新增、`removed` 主稿有而平台版本没有），并标出用户改过的平台版本（`你改过`）。主稿正文只读，发布流程只改 frontmatter 的 `状态:` / `状态时间:` 两行。
 
 - 确认按钮：`成稿` → `已确认` → 发布 → `已发布`。发布失败时停在 `已确认`，按钮变成「重试发布到 Rin 博客」，只重跑发布，不再改一次状态；发布记录只在成功后写一行。发布成功后顺手为已有平台版本的知乎 / 小红书各准备一份发布包（见下一节），回包里的 `packages` 直接给面板展示，`window.open` 打开发布页（被拦时给链接）。
-- 图片：条目 `images/` 下的 `.png/.jpg/.jpeg/.gif/.webp/.avif` 逐张上传，返回的 `url` 替换正文里的相对路径。正文里 Obsidian 的 `![[图片]]` 嵌入（粘贴截图默认存在库根或附件文件夹）也会在库里找到并上传，换成标准的 `![说明](url)`；数字别名（`|300`）是显示尺寸，丢掉，其余别名当说明。同一张图只传一次；有找不到的图整篇不发。知乎 / 小红书发布包暂时仍只认 `images/`。`发布记录.md` 不存在时新建，已有时追加，原有内容不动。
+- 图片：条目 `images/` 下的 `.png/.jpg/.jpeg/.gif/.webp/.avif` 逐张上传，返回的 `url` 替换正文里的相对路径。正文里 Obsidian 的 `![[图片]]` 嵌入（粘贴截图默认存在库根或附件文件夹）也会在库里找到并上传，换成标准的 `![说明](url)`；数字别名（`|300`）是显示尺寸，丢掉，其余别名当说明。同一张图只传一次；有找不到的图整篇不发。
+- 外链图片（#61）：正文里 `![说明](https://...)` 的外链图片发布时转存到 Rin 图床（防盗链的图床，比如语雀 `cdn.nlark.com`，直接外链会在博客上裂图）。先不带 Referer 下载全部外链图片（每张 20 秒超时、最大 20 MB，按文件头只收 png / jpg / gif / webp / avif），全部成功后才开始上传；按内容哈希命名（`<sha256 前 16 位>.<扩展名>`），同一张图（哪怕地址不同）只传一次，再把地址换成图床地址。代码块和行内代码里的、已经在自己图床上的（`rinApiBase` 的上级域名及其子域名，或配置 `rinImageHosts` 里列的主机）不动。只允许 `http` / `https`，主机解析出的地址必须都是公网地址（拒绝本机、内网、链路本地、Tailscale 的 `100.64.0.0/10`），重定向逐跳重新校验、最多 5 跳。任何一张下载失败都整篇不发：422 `image_download_failed`，错误里列出每张失败的图片和原因，一张图都不传、不写发布记录，状态停在 `已确认` 可重试。主稿正文不改。
+- 知乎 / 小红书发布包暂时仍只认 `images/`（外链图片不进包）。`发布记录.md` 不存在时新建，已有时追加，原有内容不动。
 - 时间用本机本地时间，格式 `YYYY-MM-DD HH:mm`；记录目标优先用 feed 回包里的 `url`，没有就用文章编号（`insertedId` / `id`）。
 - **Rin 接口没有实测**：本文与实现依据家里服务笔记第 3 节（读 `~/rin-blog/Rin` 源码，2026-11-05）和用户已有的 `rin-publish.py`，没有对真实 Rin 实例跑过。真机验收项见仓库外的 `F:/ZcodeProjects/beer-acceptance/15.md`。若真实接口与此不同，先改 `src/modules/publish.js` 里的 `publishToRin` / `uploadImages` 和对应测试。
 - 登录：Beer 用钥匙串里的 `rin-admin-username` / `rin-admin-password` 调 `POST {rinApiBase}/api/auth/login`（JSON `{ username, password }`，回 `{ token }`）换管理员令牌。Rin 的令牌是 24 小时有效的 JWT；Beer 只把它放在内存里，离过期不到 5 分钟（读 JWT 的 `exp`，读不出按 23 小时算）就重新登录，发布请求被拒（401/403）时重新登录一次、用新令牌重发同一个请求，还被拒才报 `rin_unauthorized`。登录被拒报 `rin_login_failed`，登录被限流（429）报 `rin_login_rate_limited`，钥匙串里缺账号或密码报 `rin_no_credentials`；这几种情况都不上传图片、不提交文章。
@@ -465,10 +502,12 @@ DSH Desktop 对话里的 AI 可以直接调用三个工具，把「提交转录�
 - 有 `⏳` 计划日时按计划日分组；计划日过了没做完仍留在「今天」，**不算逾期、不标红**。只有 `📅` 截止日过了才算逾期。同时有计划日和截止日时按计划日分组，截止日过了照常算逾期；`deadline: { label, overdue }` 单独给出截止标签（面板显示在标题下面）。
 - 子步骤自己有 `⏳` / `📅` 时作为独立条目进对应分组（`parentTitle` / `stepIndex` / `stepCount` 用来显示「属于 X 第 N 步」）；没排期的子步骤只在父事项下面显示。
 - 「没排期」组：`totalMinutes` 只累加顶层事项的预估时长，顶层没写时退回子步骤合计（避免父子重复相加）；`subtitle` 是「想做、但没定哪天 · 共约 N 小时」。
-- 有具体时刻的是 `kind: 'event'`：过了结束时间 `past: true` / `gray: true`，沉到本组下面，不算逾期、面板不显示勾选框。只写开始时刻时按预估时长或默认 1 小时算结束；开始前 2 小时内给 `startsInMinutes`（面板显示「还有 N 分钟」）。
+- 有具体时刻的是 `kind: 'event'`：不算逾期、面板不显示勾选框。只写开始时刻时按预估时长或默认 1 小时算结束，跨零点的时间段算到第二天；开始前 2 小时内给 `startsInMinutes`（面板显示「还有 N 分钟」）。
+- **已结束的事件（#60，2026-11-19 定）**：过了结束时间立即 `past: true` / `gray: true` / `ended: true`，`group: null`，**离开所有分组**，不在 `items` / `entries` 里，不计入 `summary`、卡片总数和「全部未完成」；它和已完成的事项一起出现在 `done` 里，`endedAt` 是结束时刻（`YYYY-MM-DD HH:MM`），`done` 按完成日 / 结束时刻倒序。普通事件**不写回** `日程.md`（Obsidian 里仍是 `- [ ]`），每次读取按时间实时判断；月历照常在它那天画橘点。
+- **重复事件自动推进（#60）**：`GET /schedule`、首页汇总和 AI「查日程」读取前先调 `rollOverEndedRecurring`：带 `🔁`（规则读得懂）、有具体时刻、已结束的事项写成 `- [x]` 和 `✅ <事件当天>`，紧跟其后写入下一条；错过多次只补一条，直接跳到第一条还没结束的；新一条**沿用 `remind` 偏好**并建好云端提醒、写回编号（旧行的提醒编号留在旧行）。没有要推进的事件时不写文件；推进失败只记日志，这次照常按时间判断。
 - 左边时间标签由服务端算好放在 `when: { kind, label, overdue }`：时刻写 `14:00`；只有截止日写 `今天截止` / `周五截止`，超过本周写 `11月20日截止`；逾期写 `昨天截止`（更早写 `11月5日截止`）；计划日写 `计划今天` / `计划周五`；没日期有预估写 `约 6 小时`。
-- `summary` 的数字：`today` 是今天组里未完成的条目数（含今天已过去的事件和排到今天的子步骤），`overdue` 是截止日过期且不是事件、未完成的数量，`dueThisWeek` 是截止日在今天之后、本周日之前的未完成数量，`unscheduled` 是没排期的顶层事项数量。首页顶部汇总句用这四个数（`GET /home` 的 `schedule.summary`），「等你处理」的数字不变。
-- `items` 只含顶层事项；`entries` 是分组 / 全部视图用的平铺列表（顶层 + 排了日期的子步骤）。已完成事项只在 `done` 列表 / 面板的「已完成」视图出现，不进分组和汇总。
+- `summary` 的数字：`today` 是今天组里未完成的条目数（含排到今天的子步骤，不含已结束的事件），`overdue` 是截止日过期且不是事件、未完成的数量，`dueThisWeek` 是截止日在今天之后、本周日之前的未完成数量，`unscheduled` 是没排期的顶层事项数量。首页顶部汇总句用这四个数（`GET /home` 的 `schedule.summary`），「等你处理」的数字不变。
+- `items` 只含顶层事项；`entries` 是分组 / 全部视图用的平铺列表（顶层 + 排了日期的子步骤）。已完成事项和已结束的事件只在 `done` 列表 / 面板的「已完成」视图出现，不进分组和汇总。
 
 ### 月历（#52）
 
@@ -487,7 +526,7 @@ DSH Desktop 对话里的 AI 可以直接调用三个工具，把「提交转录�
 
 ### 面板
 
-「日程与待办」卡片是独立组件 `ScheduleCard`（`client/beer-client.js`），只依赖 `GET /schedule` 和几个写接口，方便 #47 的两栏首页把它放进左栏。顶部有 `按时间 / 全部 / 已完成` 切换（「全部」是未完成的平铺列表）和一行快速添加（回车保存，「在对话里说」放进草稿），「以后」默认收起、「没排期」默认展开；每条显示时间、标题、标签、来源、关联文章链接、重复规则小标签（`↻ 每天` / `↻ 每周日` / `↻ 每月 15 日`，未知规则显示原文）、邮件提醒小标签（有提醒时写 `✉ 13:30 邮件提醒` / `✉ 提前 30 分钟`，云端没建成写 `✉ 提醒没建成`，`remind=off` 不显示）和截止日标签（同时有计划日 / 截止日时）；非事件可勾选，每条可删除（确认后调删除接口）。事件不显示勾选框，时刻栏写时段（`14:00–15:00`），不是今天的再在上面小字写哪天（本周写星期，其余写几月几日；接口里是 `when.day` / `when.time`，`when.label` 是两者拼起来）；有地点时多一个「地点 …」小标签（`%%beer loc=%%` 在 Obsidian 里看不到，Beer 里要能看到会议号 / 地址）；过了结束时间变灰并写「已结束」；`startsInMinutes` 显示「还有 N 分钟」。添加成功后卡片重新读 `GET /schedule`，并刷新首页顶部的日程汇总。有小月历选中的日期时，顶部多一个跳转标签，匹配的事项用强调底色标出，并在数据就绪后滚到第一条。
+「日程与待办」卡片是独立组件 `ScheduleCard`（`client/beer-client.js`），只依赖 `GET /schedule` 和几个写接口，方便 #47 的两栏首页把它放进左栏。顶部有 `按时间 / 全部 / 已完成` 切换（「全部」是未完成的平铺列表）和一行快速添加（回车保存，「在对话里说」放进草稿），「以后」默认收起、「没排期」默认展开；每条显示时间、标题、标签、来源、关联文章链接、重复规则小标签（`↻ 每天` / `↻ 每周日` / `↻ 每月 15 日`，未知规则显示原文）、邮件提醒小标签（有提醒时写 `✉ 13:30 邮件提醒` / `✉ 提前 30 分钟`，云端没建成写 `✉ 提醒没建成`，`remind=off` 不显示）和截止日标签（同时有计划日 / 截止日时）；非事件可勾选，每条可删除（确认后调删除接口）。事件不显示勾选框，时刻栏写时段（`14:00–15:00`），不是今天的再在上面小字写哪天（本周写星期，其余写几月几日；接口里是 `when.day` / `when.time`，`when.label` 是两者拼起来）；有地点时多一个「地点 …」小标签（`%%beer loc=%%` 在 Obsidian 里看不到，Beer 里要能看到会议号 / 地址）；过了结束时间离开「按时间 / 全部」，在「已完成」里变灰并写「已结束」；`startsInMinutes` 显示「还有 N 分钟」。添加成功后卡片重新读 `GET /schedule`，并刷新首页顶部的日程汇总。有小月历选中的日期时，顶部多一个跳转标签，匹配的事项用强调底色标出，并在数据就绪后滚到第一条。
 
 没排期 / 子步骤 / 排到… 的细节（#54）：
 - 在「没排期」组名旁显示「想做、但没定哪天 · 共约 N 小时」，每条左边写「约 N 小时」，右边「排到…」打开今天 / 明天 / 这周某天的菜单；已排期的显示「改期…」，菜单里有「取消排期」。
@@ -645,7 +684,18 @@ DSH Desktop 对话里的 AI 可以直接建 / 查 / 改 / 完成 / 删除日程�
 
 ## 配置项与密钥
 
-配置项（Schemastery，见 `src/config.js`）：`root`（数据目录，patch 里给 `dshHomePath('beer')`）、`homeApiBase`（家里 Mac mini 地址，默认 `http://mac-mini:8787`，按实际 Tailscale 地址改）、`reminderApiBase`（云端提醒服务地址，默认 `https://remind.example.com`）、`opencodeGoBase`、`platformVersionModel`（生成平台版本的模型，默认 `deepseek-v4.1-flash`）、`rinApiBase`、`keychainService`（默认 `beer`）、`audioCacheLimitGB`（默认 5）。改配置：在 profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（整体替换，`root` 也要写上）。
+### 开发调试链接（DSH 0.14 起）
+
+DSH Desktop 0.13 启动时会把网页版登录链接 `dsh web: http://127.0.0.1:43129/?token=…` 打印进 `~/Library/Logs/DSH Desktop/harness.log`，调试时从日志里取。0.14 起 harness 跑在 DSH 自己的进程里，端口每次随机，令牌只在内存里，日志也不再写，这条路走不通了。
+
+Beer 本来就注入了 `webServer` 和 `connection`，可以像 DSH 窗口一样生成这条链接（`src/dev-web-url.js`）：
+
+- **开关**：Beer 数据目录（`~/Library/Application Support/dsh-desktop/harness/beer/`）里放一个空文件 `dev-mode`。默认没有，不写。
+- 有 `dev-mode` 时，Beer 每次启动等 `webServer` 绑定好端口，把链接写进同目录的 `dev-web-url`（权限 0600）。没有 `dev-mode` 时，已有的 `dev-web-url` 会被删掉。
+- 用法：`cat ~/Library/Application\ Support/dsh-desktop/harness/beer/dev-web-url`，在浏览器里打开。DSH 重启后令牌会变，重新读一次即可。
+- 这条链接等于 DSH 的完整控制权，和 0.13 写进日志的是同一样东西，不要外传。不调试时删掉 `dev-mode`。
+
+配置项（Schemastery，见 `src/config.js`）：`root`（数据目录，patch 里给 `dshHomePath('beer')`）、`homeApiBase`（家里 Mac mini 地址，默认 `http://mac-mini:8787`，按实际 Tailscale 地址改）、`reminderApiBase`（云端提醒服务地址，默认 `https://remind.example.com`）、`opencodeGoBase`、`platformVersionModel`（生成平台版本的模型，默认 `deepseek-v4.1-flash`）、`rinApiBase`、`rinImageHosts`（自己图床的主机名列表，发布时不转存这些地址上的图片；`rinApiBase` 的上级域名自动算进去，默认空）、`keychainService`（默认 `beer`）、`audioCacheLimitGB`（默认 5）。改配置：在 profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（整体替换，`root` 也要写上）。
 
 密钥存 macOS 钥匙串，服务名 `beer`（配置项 `keychainService`）。**平时在面板顶栏齿轮打开的设置弹层里填**：逐个列出 5 个密钥的状态（已存 / 未存 / 读取出错），每个一个密码框和「保存」，输入框永远是空的、不回显已有值；保存后立即生效，不用重启（各模块每次请求现读钥匙串）。弹层里的配置项只读，改地址请改 profile 的 `cordis.patch.yml`。
 

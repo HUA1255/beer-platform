@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBeer, startFake, deadUrl, listFiles } from './helpers/beer.js'
+import { findRemoteImages, isPrivateAddress, ownImageHosts } from '../src/modules/remote-images.js'
 
 const ARTICLES = '内容库/文章'
 const ARTICLE = ARTICLES + '/2026-11-06-发布测试'
@@ -615,4 +616,203 @@ test('确认发布：![[图片]] 在库里找不到就不发布，报出缺哪�
   assert.equal(feedRequests(rin).length, 0)
   assert.equal(storageRequests(rin).length, 0)
   assert.equal(await readFile(join(beer.vault, INDEX), 'utf8'), withStatus(main, '已确认'))
+})
+
+// ---- 外链图片转存（#61） ----
+
+const PNG = name => Buffer.concat([Buffer.from([0x89]), Buffer.from('PNG\r\n\x1a\n', 'latin1'), Buffer.from(name)])
+const JPG = name => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(name)])
+const sha16 = bytes => createHash('sha256').update(bytes).digest('hex').slice(0, 16)
+
+/**
+ * 假图床（防盗链）：带 Referer 就 403。外链主机名 cdn.example.com / other.example.org
+ * 通过替换后的 fetch 转到这个本机服务；lookup 让这两个域名解析成公网地址，内网测试另给。
+ */
+async function startFakeCdn(t, routes = {}) {
+  const serve = bytes => req => (req.headers.referer
+    ? { status: 403, body: { error: 'hotlink' } }
+    : { raw: bytes, contentType: 'image/png' })
+  return startFake(t, {
+    'GET /a.png': serve(PNG('A')),
+    'GET /b.jpg': serve(JPG('B')),
+    'GET /same-as-a.png': serve(PNG('A')),
+    ...routes,
+  })
+}
+
+function remoteOptions(cdn, addresses = { 'cdn.example.com': '93.184.216.34', 'other.example.org': '93.184.216.35' }) {
+  return {
+    fetch: (url, init) => {
+      const href = String(url)
+        .replace(/^https?:\/\/cdn\.example\.com/, cdn.url)
+        .replace(/^https?:\/\/other\.example\.org/, cdn.url)
+      return fetch(href, init)
+    },
+    lookup: async host => {
+      if (!(host in addresses)) throw new Error('ENOTFOUND')
+      return [{ address: addresses[host], family: 4 }]
+    },
+  }
+}
+
+function remoteMain(body) {
+  return `---
+标题: 外链图片
+状态: 成稿
+---
+
+${body}`
+}
+
+async function remoteBeer(t, rin, cdn, body, more = {}) {
+  return startBeer(t, {
+    vault: { [INDEX]: remoteMain(body) },
+    config: { rinApiBase: rin.url, ...more.config },
+    secrets: RIN_CREDENTIALS,
+    now: fixedNow,
+    ...remoteOptions(cdn, more.addresses),
+  })
+}
+
+test('确认发布：外链图片不带 Referer 下载、按内容哈希转存到图床，同一张图只传一次；代码里和自己图床上的不动', async t => {
+  const rin = await startFakeRin(t)
+  const cdn = await startFakeCdn(t)
+  const body = [
+    '# 外链图片',
+    '',
+    '![图一](https://cdn.example.com/a.png)',
+    '',
+    '再来一次 ![图一again](https://cdn.example.com/a.png "标题") 和 ![](<https://cdn.example.com/b.jpg>)',
+    '',
+    '换个地址但内容一样：![](https://other.example.org/same-as-a.png)',
+    '',
+    '行内代码 `![x](https://cdn.example.com/a.png)` 不动。',
+    '',
+    '```md',
+    '![代码块](https://cdn.example.com/b.jpg)',
+    '```',
+    '',
+    '自己图床的 ![已在](https://img.myblog.example/x.png) 和 ![配置的](https://pics.mine.test/y.png) 不动。',
+    '',
+  ].join('\n')
+  // rinApiBase 在测试里是本机 IP，推不出上级域名；两个图床主机都用配置给。
+  const beer = await remoteBeer(t, rin, cdn, body, { config: { rinImageHosts: ['img.myblog.example', 'pics.mine.test'] } })
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  // 三个外链地址只有两张不同的图 → 只传两次
+  const raws = storageRequests(rin).map(r => r.raw.toString('latin1'))
+  assert.equal(raws.length, 2)
+  const nameA = sha16(PNG('A')) + '.png'
+  const nameB = sha16(JPG('B')) + '.jpg'
+  assert.ok(raws.some(r => r.includes(`name="key"\r\n\r\n${nameA}\r\n`)))
+  assert.ok(raws.some(r => r.includes(`name="key"\r\n\r\n${nameB}\r\n`)))
+  // 下载时不带 Referer（带了假图床会回 403）
+  assert.ok(cdn.requests.every(r => !r.headers.referer))
+  assert.equal(cdn.requests.filter(r => r.path === '/a.png').length, 1)
+
+  const content = feedRequests(rin)[0].body.content
+  assert.equal(content, body
+    .replace('![图一](https://cdn.example.com/a.png)', `![图一](https://rin.test/r2/${nameA})`)
+    .replace('![图一again](https://cdn.example.com/a.png "标题")', `![图一again](https://rin.test/r2/${nameA})`)
+    .replace('![](<https://cdn.example.com/b.jpg>)', `![](https://rin.test/r2/${nameB})`)
+    .replace('![](https://other.example.org/same-as-a.png)', `![](https://rin.test/r2/${nameA})`))
+  assert.match(content, /`!\[x\]\(https:\/\/cdn\.example\.com\/a\.png\)`/)
+  assert.match(content, /```md\n!\[代码块\]\(https:\/\/cdn\.example\.com\/b\.jpg\)\n```/)
+  assert.match(content, /!\[已在\]\(https:\/\/img\.myblog\.example\/x\.png\)/)
+  assert.match(content, /!\[配置的\]\(https:\/\/pics\.mine\.test\/y\.png\)/)
+  // 主稿正文不动
+  assert.equal(await readFile(join(beer.vault, INDEX), 'utf8'), withStatus(remoteMain(body), '已发布'))
+})
+
+test('确认发布：有一张外链图片下载失败就整篇不发，一张图都不传，不写记录，错误里列出是哪张', async t => {
+  const rin = await startFakeRin(t)
+  const cdn = await startFakeCdn(t, { 'GET /page.png': () => ({ raw: Buffer.from('<html>'), contentType: 'text/html' }) })
+  const body = '# 外链图片\n\n![好](https://cdn.example.com/a.png)\n\n![坏](https://cdn.example.com/missing.png)\n\n![不是图](https://cdn.example.com/page.png)\n'
+  const beer = await startBeer(t, {
+    vault: { [INDEX]: remoteMain(body), [ARTICLE + '/images/封面.png']: 'PNG-封面' },
+    config: { rinApiBase: rin.url },
+    secrets: RIN_CREDENTIALS,
+    now: fixedNow,
+    ...remoteOptions(cdn),
+  })
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 422)
+  assert.equal(res.body.error.code, 'image_download_failed')
+  assert.match(res.body.error.message, /missing\.png（返回 404）/)
+  assert.match(res.body.error.message, /page\.png（不是 png/)
+  assert.doesNotMatch(res.body.error.message, /a\.png/)
+  assert.equal(storageRequests(rin).length, 0)
+  assert.equal(feedRequests(rin).length, 0)
+  assert.equal(await readFile(join(beer.vault, INDEX), 'utf8'), withStatus(remoteMain(body), '已确认'))
+  assert.ok(!(await vaultFiles(beer)).includes(RECORD))
+})
+
+test('确认发布：外链指向本机 / 内网地址（直接写、解析出来、或重定向过去）都拒绝，不发请求过去', async t => {
+  const rin = await startFakeRin(t)
+  const cdn = await startFakeCdn(t, {
+    'GET /redirect.png': () => ({ raw: Buffer.alloc(0), status: 302, headers: { location: 'http://127.0.0.1:9/secret.png' } }),
+  })
+  const body = [
+    '![a](http://127.0.0.1:8787/x.png)',
+    '![b](http://[::1]/x.png)',
+    '![c](https://intranet.example.com/x.png)',
+    '![d](https://tailnet.example.com/x.png)',
+    '![e](https://cdn.example.com/redirect.png)',
+    '![f](https://localhost/x.png)',
+    '',
+  ].join('\n')
+  const beer = await remoteBeer(t, rin, cdn, body, {
+    addresses: {
+      'cdn.example.com': '93.184.216.34',
+      'intranet.example.com': '192.168.1.10',
+      'tailnet.example.com': '100.101.102.103',
+      localhost: '127.0.0.1',
+    },
+  })
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 422)
+  assert.equal(res.body.error.code, 'image_download_failed')
+  for (const url of ['127.0.0.1:8787/x.png', '[::1]/x.png', 'intranet.example.com', 'tailnet.example.com', 'redirect.png', 'localhost/x.png']) {
+    assert.ok(res.body.error.message.includes(url), url)
+  }
+  assert.match(res.body.error.message, /内网/)
+  // 只有那个公网地址真的被请求过一次（拿到重定向），重定向目标没被请求
+  assert.deepEqual(cdn.requests.map(r => r.path), ['/redirect.png'])
+  assert.equal(storageRequests(rin).length, 0)
+  assert.equal(feedRequests(rin).length, 0)
+})
+
+test('确认发布：外链重定向到另一个公网地址时跟过去，转存最终的图片', async t => {
+  const rin = await startFakeRin(t)
+  const cdn = await startFakeCdn(t, {
+    'GET /moved.png': () => ({ raw: Buffer.alloc(0), status: 301, headers: { location: 'https://other.example.org/a.png' } }),
+  })
+  const beer = await remoteBeer(t, rin, cdn, '![](https://cdn.example.com/moved.png)\n')
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(feedRequests(rin)[0].body.content, `![](https://rin.test/r2/${sha16(PNG('A'))}.png)\n`)
+})
+
+test('外链图片的纯函数：自己图床按 rinApiBase 的上级域名推断；内网地址判断', () => {
+  assert.deepEqual(ownImageHosts({ rinApiBase: 'https://blog.myblog.example', rinImageHosts: ['pics.mine.test'] }),
+    ['myblog.example', 'pics.mine.test'])
+  assert.deepEqual(ownImageHosts({ rinApiBase: '' }), [])
+  const found = findRemoteImages('![a](https://img.myblog.example/x.png) ![b](https://cdn.nlark.com/y.png)',
+    ownImageHosts({ rinApiBase: 'https://blog.myblog.example' }))
+  assert.deepEqual(found.map(image => image.alt), ['b'])
+  // 没闭合的代码块到文末都算代码
+  assert.deepEqual(findRemoteImages('```\n![a](https://cdn.nlark.com/y.png)\n'), [])
+
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.0.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1']) {
+    assert.equal(isPrivateAddress(ip), true, ip)
+  }
+  for (const ip of ['93.184.216.34', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip)
 })

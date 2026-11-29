@@ -1,4 +1,4 @@
-// 提醒服务测试：建、列、取消、到点发、失败重试、重启（新建服务实例）后照常发、晚发注明原定时间。
+// 提醒测试：建、列、取消、到点发、失败重试、重启（新建服务实例）后照常发、晚发注明原定时间。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setup, ENV } from './helpers.js'

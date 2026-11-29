@@ -9,6 +9,7 @@ export const Config = Schema.object({
   platformVersionModel: Schema.string().default('deepseek-v4.1-flash').description('生成平台版本用的文本模型'),
   reminderApiBase: Schema.string().default('https://remind.example.com').description('云端提醒服务（Cloudflare Worker）的地址'),
   rinApiBase: Schema.string().default('').description('Rin 博客接口地址'),
+  rinImageHosts: Schema.array(Schema.string()).default([]).description('自己图床的主机名（发布时这些地址上的图片不转存）；rinApiBase 的上级域名会自动算进去'),
   keychainService: Schema.string().default('beer').description('macOS 钥匙串里条目的服务名'),
   audioCacheLimitGB: Schema.number().default(5).description('录音缓存上限（GB），超过时按最久没听删除'),
 })

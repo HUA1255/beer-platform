@@ -87,6 +87,7 @@ export function fakeSecrets(values = {}) {
  * @param {Record<string,string> | {get(name:string):Promise<string|undefined>, set?(name:string, value:string):Promise<void>}} [options.secrets]  假钥匙串（传普通对象时 set 会改这个对象）
  * @param {string} [options.dataDir]  复用已有的数据目录（模拟重启）
  * @param {() => Date} [options.now]
+ * @param {(host: string, options: object) => Promise<{ address: string }[]>} [options.lookup]  替换域名解析（外链图片测试用）
  * @param {typeof fetch} [options.fetch]  替换服务端调用外部 HTTP 的方式（默认 globalThis.fetch；测试里可以包一层数请求）
  */
 export async function startBeer(t, options = {}) {
@@ -94,7 +95,7 @@ export async function startBeer(t, options = {}) {
   const vault = options.vault === false ? undefined : await makeTempDir(t, 'beer-vault-', options.vault ?? {})
   const secrets = typeof options.secrets?.get === 'function' ? options.secrets : fakeSecrets(options.secrets)
   const config = { root: dataDir, ...options.config }
-  const context = createBeerContext({ config, secrets, now: options.now, fetch: options.fetch })
+  const context = createBeerContext({ config, secrets, now: options.now, fetch: options.fetch, lookup: options.lookup })
   const server = await listen(t, createBeerHandler({ context }))
   const api = (method, path, body) => call(server.url, method, PREFIX + path, body)
   if (vault) {

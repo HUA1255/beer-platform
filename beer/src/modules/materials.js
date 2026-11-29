@@ -5,12 +5,14 @@
 //   POST /api/beer/materials/tags { tag | tags }  → { tags }（追加，已在表里的不重复加）
 //   POST /api/beer/materials { title, type, tags, content, status?, source? } → 201 { entry }
 //   POST /api/beer/materials/init                 → 建出 标签表.md / 说明.md（已有的不动）
+//   POST /api/beer/materials/delete { path }      → { path, trashed, trashedTo }（#75，条目移到回收站，不动家里的录音记录）
 // 素材条目 = `内容库/素材/<日期>-<名称>/index.md`，也认直接放在 `内容库/素材/` 下的 *.md。
 // `标签表.md` 是唯一的标签来源：一行一个 `- 标签名`，可以带 `#` 说明标题；Beer 只重写
 // `## 标签` 标题下面那段列表，文件其余部分原样保留。文件不存在时用默认 10 个标签。
 import { HttpError, reply } from '../http/router.js'
 import { createEntry, createNote, listFolder, parseFrontmatter, readNote, writeNote } from './library.js'
 import { localDate } from '../dates.js'
+import { moveToTrash } from './trash.js'
 
 export const MATERIALS_FOLDER = '内容库/素材'
 export const TAGS_PATH = '内容库/素材/标签表.md'
@@ -20,7 +22,7 @@ export const GUIDE_PATH = '内容库/素材/说明.md'
 export const DEFAULT_TAGS = ['AI 工具', 'Obsidian', '笔记方法', '写作', '效率', '自动化', '费用', '内容运营', '读书', '生活']
 
 /** 素材类型：现有条目里的类型会和这一份合并。 */
-export const DEFAULT_TYPES = ['录音', '视频', '链接', '图片', '文字', 'PDF', '手动']
+export const DEFAULT_TYPES = ['录音', '视频', '图文', '链接', '图片', '文字', 'PDF', '手动']
 
 /** 素材文件夹里的说明 / 配置文件，不算素材条目。 */
 const RESERVED_FILES = new Set(['标签表.md', '说明.md'])
@@ -71,6 +73,14 @@ export function register(router, ctx) {
     return { folder: MATERIALS_FOLDER, tagsPath: TAGS_PATH, guidePath: GUIDE_PATH, tags }
   })
 
+  // 删除一条素材（#75）：path 是列表里的 entry.path，整个条目移到回收站，之后能恢复。
+  router.post('/materials/delete', async req => {
+    const { path } = (await req.json()) ?? {}
+    const target = materialTrashTarget(path)
+    const trashed = await moveToTrash(ctx, target)
+    return { path, trashed: target, trashedTo: trashed.trashedTo }
+  })
+
   // 手动新建一条素材（也是 #12 之后 AI 整理素材的落点）。
   router.post('/materials', async req => {
     const entry = await createMaterial(ctx, (await req.json()) ?? {})
@@ -103,6 +113,19 @@ function statusesOf(entries) {
  */
 export async function listMaterialEntries(ctx) {
   return collectEntries(ctx)
+}
+
+/**
+ * 素材 entry.path → 要移到回收站的东西：`内容库/素材/<条目>/index.md` 移整个条目文件夹，
+ * 直接放在素材文件夹下的 `*.md` 移那个文件；标签表、说明和别处的路径一律 400。
+ */
+function materialTrashTarget(path) {
+  const rest = typeof path === 'string' && path.startsWith(MATERIALS_FOLDER + '/') ? path.slice(MATERIALS_FOLDER.length + 1) : ''
+  const parts = rest.split('/')
+  const safe = parts.every(p => p && p !== '.' && p !== '..')
+  if (safe && parts.length === 2 && parts[1] === 'index.md') return `${MATERIALS_FOLDER}/${parts[0]}`
+  if (safe && parts.length === 1 && /\.md$/i.test(parts[0]) && !RESERVED_FILES.has(parts[0])) return path
+  throw new HttpError(400, 'material_path_invalid', '这不是一条素材，不能在这里删除')
 }
 
 async function collectEntries(ctx) {
@@ -179,9 +202,9 @@ function firstBodyHeading(body) {
 
 /** 摘要片段：正文去掉第一个标题和 Markdown 标记（小标题 #、加粗、列表、引用），压成一行，取前 120 个字。 */
 function bodySummary(body) {
+  // 标题和小标题整行去掉（#79）：摘要正文常以「## 一句话概括」开头，卡片上不该出现这几个字。
   const text = body
-    .replace(/^#\s+.*$/m, '')
-    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*#{1,6}\s+.*$/gm, '')
     .replace(/^\s*(?:[-*+]|\d+\.|>)\s+/gm, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/\s+/g, ' ')
@@ -475,7 +498,7 @@ const GUIDE_TEXT = [
   '```',
   '',
   '- 标题：一条素材一个标题，正文第一行再写同样的 `# 标题`',
-  '- 类型：录音、视频、链接、图片、文字、PDF、手动',
+  '- 类型：录音、视频、图文、链接、图片、文字、PDF、手动',
   '- 状态：自己写，例如 待整理、可用、已用',
   '- 来源：链接写原网址；本地图片、PDF 写「本地文件」；文字写「手动录入」',
   '- 原件：只有图片、PDF 这类带原文件的条目才写，填同文件夹里的原文件名',
@@ -484,8 +507,14 @@ const GUIDE_TEXT = [
   '## 支持的来源',
   '',
   '- 链接：文章抓正文；Vimeo、抖音等视频站只保存页面标题和简介，不抓正文',
-  '- 视频：B 站和 YouTube 的视频链接交给家里转写（有字幕用字幕，没有再语音识别），进度在录音分页；',
-  '  完成后写成条目，正文是摘要，带 `transcript.md`（全文）和 `transcript.srt`，来源写原链接',
+  '- 视频：B 站、YouTube 的视频，X 的单条帖子，知乎视频（zvideo），小红书笔记的链接交给家里转写（小红书可以粘整段分享文字），',
+  '  默认本地转录；用户明确要平台字幕时才用字幕（只有 B 站、YouTube 有，没有字幕自动改走本地转录），进度在录音分页；',
+  '  完成后写成条目，正文是摘要，带 `transcript.md`（全文）和 `transcript.srt`，来源写原链接，`来源平台` 写平台中文名，`文字来源` 写本地转录 / 平台字幕 / 平台自动字幕；',
+  '  没有视频的 X 帖子由家里交回，按普通链接写成「链接」条目',
+  '- 图文：小红书图文笔记（包括实况图，以及带视频的混合笔记）交给家里抓正文和原图、读出图上的文字、生成摘要，',
+  '  写成条目：正文是摘要，带 `原文.md`（笔记正文加图上文字）和原图（`01.jpg` 等），混合笔记另有 `transcript.md`；',
+  '  属性写 `来源`（原链接）、`来源平台: 小红书`、`作者`、`发布时间`、`话题`（小红书的话题，不进标签表）、',
+  '  `点赞` `收藏` `评论` `分享`（抓取时的数）、`摘要类型`',
   '- 图片：原文件放进条目文件夹，正文写文字识别结果或摘要；识别不出文字的扫描件只存原文件',
   '- PDF：同图片，原文件和 `index.md` 放在一起',
   '- 文字：把粘贴或口述的文字直接写进正文',
