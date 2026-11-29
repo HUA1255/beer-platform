@@ -2,15 +2,15 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png">
-  <img src="docs/assets/banner-light.png" alt="Beer：从录音到发布的个人写作工作台。录音、素材、选题简报、你来写主稿、平台版本，确认一次就发出去" width="100%">
+  <img src="docs/assets/banner-light.png" alt="Beer：从录音到发布的个人写作工作台。录音和链接、素材、选题简报、你来写主稿、平台版本，确认一次就发出去" width="100%">
 </picture>
 
 **从录音到发布的个人写作工作台，跑在 [DSH Desktop](https://dshdesktop.com) 里。**
 
-录一段音，它自己转写、摘要、进素材库；每天给你一份选题简报；你写主稿，它按知乎、小红书的风格改写，确认一次就发出去。<br>
+录一段音、贴一条视频或小红书链接，它自己转写、摘要、进素材库；每天给你一份选题简报；你写主稿，它按知乎、小红书的风格改写，确认一次就发出去。<br>
 所有内容都是 Obsidian 库里的 Markdown 文件，AI 对话就在旁边。
 
-<p><a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license"></a> <img src="https://img.shields.io/badge/stack-Node.js_·_FastAPI_·_Cloudflare_Workers-d9694a?style=flat-square" alt="stack"> <img src="https://img.shields.io/badge/version-0.1.22-blue?style=flat-square" alt="version"> <img src="https://img.shields.io/badge/platform-macOS_·_DSH_Desktop-555?style=flat-square" alt="platform"></p>
+<p><a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license"></a> <img src="https://img.shields.io/badge/stack-Node.js_·_FastAPI_·_Cloudflare_Workers-d9694a?style=flat-square" alt="stack"> <img src="https://img.shields.io/badge/version-0.1.31-blue?style=flat-square" alt="version"> <img src="https://img.shields.io/badge/platform-macOS_·_DSH_Desktop-555?style=flat-square" alt="platform"></p>
 
 <p><a href="https://github.com/HUA1255/beer-platform/releases/latest">下载安装包</a> · <a href="#快速上手">快速上手</a> · <a href="#ai-agent-部署指南">AI Agent 部署</a> · <a href="#整体架构">整体架构</a> · <a href="#已知限制">已知限制</a> · <a href="beer/README.md">Beer 详细文档</a></p>
 
@@ -24,31 +24,31 @@
 | --- | --- |
 | 📝 **内容永远是你的文件** | 素材、选题简报、文章、平台版本、规则、日程都是 Obsidian 库里的普通 Markdown。Beer 不建数据库，在 Obsidian 里改了，Beer 里马上看到 |
 | 🎙️ **录音交给家里的机器** | 外出录的音经 Tailscale 传回家，转写、按类型（会议、口述灵感、课程讲座）摘要、原件存 NAS、发邮件通知，全部自动完成 |
-| 🔗 **视频链接直接贴** | B 站、YouTube 链接交给 [BeeBox](https://github.com/HUA1255/beebox)：有平台字幕直接用，没有才下载音轨转写，结果和录音一样进素材库 |
+| 🔗 **链接直接贴** | B 站、YouTube、X、知乎视频交给 [BeeBox](https://github.com/HUA1255/beebox)，默认下载音轨本地转写，勾「用平台字幕」才用字幕；小红书笔记交给内容节点 [Brew](https://github.com/HUA1255/brew)，视频照样转写，图文笔记抓正文和原图、读出图上的字再摘要。结果和录音一样进素材库 |
 | 💡 **AI 帮忙，但不替你写** | 选题简报里 AI 只提角度，主稿由你自己写；「列提纲、查事实、提反对意见、拟标题」只是把提示放进对话草稿，发不发你说了算 |
-| ✅ **一稿多发，只确认一次** | 成稿后生成知乎版和小红书版，和主稿逐行对照。确认一次：Rin 博客自动发布，知乎、小红书备好发布包 |
+| ✅ **一稿多发，只确认一次** | 成稿后生成知乎版和小红书版，和主稿逐行对照。确认一次：Rin 博客自动发布（Obsidian 里的图片和外链图片一起传到博客图床），知乎、小红书备好发布包 |
 | 🧠 **越用越懂你的风格** | 对比你改过的平台版本，归纳写作偏好；同一条观察到 3 次才转为正式规则，下次生成时自动遵守 |
-| 📅 **日程和提醒在同一个库里** | 日程存在 `日程.md`（Obsidian Tasks 写法），一句话快速添加、重复日程、拆步骤；到点由 Cloudflare 发邮件，MacBook 关机也不耽误 |
+| 📅 **日程和提醒在同一个库里** | 日程存在 `日程.md`（Obsidian Tasks 写法），一句话快速添加、重复日程、拆步骤；到点由云端发信服务发邮件，MacBook 关机也不耽误 |
 | 💬 **对话里也能用** | 注册了 12 个 AI 工具：转写、存素材、建提醒、管日程。在 DSH 对话里说一句「周五下午三点提醒我交稿」就行，改动前先复述、等你确认 |
 | 🔍 **全库搜索 ⌘K** | 文章、素材、文字稿、选题简报一起搜，支持 `#标签`、`状态:`、`类型:`；命中文字稿时可以直接从那一秒开始播放 |
 | 🛡️ **改坏了也不怕** | 保存前检查版本，别处改过就提示冲突、不覆盖；删除先进回收站；密钥只存在 macOS 钥匙串里 |
 
 ## 实测表现
 
-数据来自作者自己的日常使用环境（MacBook + Mac mini + Windows 显卡机 + 极空间 NAS）和仓库里的测试：
+数据来自作者自己的日常使用环境（MacBook + Mac mini + Windows 显卡机 + NAS）和仓库里的测试：
 
 - **1 GB 录音上传**：Beer 转发给家里时守背压，进程只占几 MB 内存。Node 自带的 `fetch` 发流式请求体时不守背压，同样的文件会在进程里攥住约 1 GB，所以上传改用 `node:http` + `pipeline`。
 - **录音原件存 NAS**：局域网 WebDAV `PUT` 2 MB 约 0.08 秒、50 MB 约 0.75 秒，回读哈希一致。SMB 挂载在 macOS 上反复挂载后会陷入僵死会话，所以没用。
-- **有字幕的视频链接**：BeeBox 直接用平台字幕，几秒出文字稿，不进显卡队列。
-- **邮件提醒**：到点后 1 分钟内发出；发信失败按 1、2、4、8、16 分钟重试，一共试 6 次。Cloudflare Workers 免费版就够用。
-- **测试**：Beer 395 个接口测试，家里服务 108 个，提醒服务 13 个，都不需要真实的家里机器、模型或网络。
+- **有字幕的视频链接**：勾「用平台字幕」时 BeeBox 直接用平台字幕，几秒出文字稿，不进显卡队列。
+- **邮件**：提醒到点后 1 分钟内发出，家里的通知收到就发；发信失败按 1、2、4、8、16 分钟重试，一共试 6 次。Cloudflare Workers 免费版就够用。
+- **测试**：Beer 450 个接口测试，家里服务 239 个，发信服务 27 个，都不需要真实的家里机器、模型或网络。
 - **安装包**：Beer 打包后约 450 KB（宿主上限 8 MiB），**零第三方运行时依赖**。
 
 ## 适合用来做什么
 
 - **个人写作和自媒体**：素材、选题、写作、多平台发布在一条线上，内容始终是自己的文件。
 - **把录音变成素材**：会议、讲座、路上冒出来的想法，录完就不用管，摘要和文字稿自动进库。
-- **视频笔记**：把 B 站、YouTube 上的课程和访谈变成可搜索、可引用的素材。
+- **视频和图文笔记**：把 B 站、YouTube、X、知乎上的课程和访谈，小红书上的视频和图文笔记，变成可搜索、可引用的素材。
 - **写作和日程放在一起**：截稿、面试、录制计划和文章在同一个库里，到点有邮件提醒。
 - **DSH Desktop 工作台参考实现**：整页布局、宿主原生对话、注册给 AI 的工具、钥匙串密钥、按需加载的前端模块，都有可以直接对照的代码。
 
@@ -62,10 +62,10 @@ Beer 专注把素材整理好、把发布这一步做省事，**主稿始终由�
 
 | | |
 |---|---|
-| <img src="docs/screenshots/recordings.png" alt="录音" width="100%"><br>**录音**：拖进来就上传，五步进度、播放、按类型重做摘要 | <img src="docs/screenshots/topics.png" alt="选题" width="100%"><br>**选题**：每天一份简报，一键建选题或交给 AI 讨论 |
+| <img src="docs/screenshots/recordings.png" alt="录音" width="100%"><br>**录音**：拖进来就上传，也能贴视频或小红书链接；五步进度、播放、按类型重做摘要 | <img src="docs/screenshots/topics.png" alt="选题" width="100%"><br>**选题**：每天一份简报，一键建选题或交给 AI 讨论 |
 | <img src="docs/screenshots/articles.png" alt="文章" width="100%"><br>**文章**：状态流转、实时预览编辑、AI 帮手 | <img src="docs/screenshots/publish.png" alt="发布" width="100%"><br>**发布**：主稿和各平台版本逐行对照，确认一次就发 |
 
-GIF 是 0.1.22 的演示模式录的；四张截图是 0.1.13 的，这几个分页的布局没变。
+四张截图是 0.1.31 的演示模式截的；GIF 是 0.1.22 录的，素材分页的卡片在 0.1.30 改过版，以截图为准。
 
 ---
 
@@ -95,7 +95,7 @@ cd beer && npm ci && npm run demo
 
 ### 正式使用
 
-**运行要求**：macOS、[DSH Desktop](https://dshdesktop.com)（目标 0.13.2，内置 dsh 运行时 0.2.2-alpha.2）、一个 Obsidian 库；自己从源码打包时另需 Node.js 22+。录音转写另需家里服务和 BeeBox，邮件提醒另需一个 Cloudflare 账号，都可以以后再加。
+**运行要求**：macOS、[DSH Desktop](https://dshdesktop.com)（目标 0.13.2，内置 dsh 运行时 0.2.2-alpha.2）、一个 Obsidian 库；自己从源码打包时另需 Node.js 22+。录音和链接转写另需家里服务和 BeeBox，摘要和小红书笔记另需 Brew，邮件提醒和通知另需一个 Cloudflare 账号，都可以以后再加。
 
 **1. 下载安装包**：在 [Releases](https://github.com/HUA1255/beer-platform/releases/latest) 下载最新的 `beer-workbench-x.y.z.tgz`，不需要克隆仓库、也不需要装 Node。用命令行下载也可以：
 
@@ -153,7 +153,7 @@ Beer 的构建、测试、打包和三个服务的部署都可以交给 Claude C
 sw_vers                     # macOS
 ls -d "/Applications/DSH Desktop.app"
 gh --version                # 下载 Releases 用
-node --version              # 22 或更高；只在从源码打包、部署提醒服务时需要
+node --version              # 22 或更高；只在从源码打包、部署发信服务时需要
 ```
 
 检查：前三条正常输出。缺 DSH Desktop、gh 或 Node 时先告诉用户，由用户决定是否安装（没有 gh 也可以在浏览器里从 Releases 页面下载）。
@@ -166,7 +166,7 @@ cd beer-platform
 git checkout $(git describe --tags --abbrev=0)   # 切到最新发布版本
 ```
 
-检查：`git status` 干净，当前在形如 `v0.1.22` 的 tag 上。家里服务和提醒服务要从这份代码部署；只装 Beer 的话也可以跳过 clone，直接用第 3 步的下载。
+检查：`git status` 干净，当前在形如 `v0.1.31` 的 tag 上。家里服务和发信服务要从这份代码部署；只装 Beer 的话也可以跳过 clone，直接用第 3 步的下载。
 
 **3. 准备安装包**
 
@@ -181,7 +181,7 @@ tar -tzf beer-workbench-*.tgz | head -20
 用户要求从源码构建时改为：
 
 ```bash
-cd beer && npm ci && npm test       # 全部通过（0.1.22 为 395 个）
+cd beer && npm ci && npm test       # 全部通过（0.1.31 为 450 个）
 node "/Applications/DSH Desktop.app/Contents/Resources/app.asar.unpacked/node_modules/pnpm/bin/pnpm.cjs" pack
 ```
 
@@ -205,42 +205,42 @@ dsh --profile web --dump-config | grep -n beer   # 能找到 beer 插件层
 | --- | --- |
 | `opencode-go-api-key` | 选题简报、平台版本、限额显示（模型调用） |
 | `home-api-key` | 用家里服务转写录音 |
-| `reminder-api-key` | 用邮件提醒 |
+| `reminder-api-key` | 用邮件提醒（发信服务的 `REMINDER_TOKEN`） |
 | `rin-admin-username` / `rin-admin-password` | 自动发布到 Rin 博客 |
 
 检查：设置弹层里对应的密钥显示「已存」。
 
 **6. 可选：家里服务（在 Mac mini 上，需要 sudo，先征得用户确认）**
 
-按 [home/README.md](home/README.md) 的部署步骤：`uv sync --frozen --no-dev`，复制 `deploy/home-service.env.example` 到 `/usr/local/etc/home-service.env`（权限 600，**由用户填写**访问密钥、NAS 的 WebDAV、BeeBox 地址和 token），把 `deploy/com.example.home-service.plist` 里的占位符换成实际值后装成 LaunchDaemon。
+按 [home/README.md](home/README.md) 的部署步骤：`uv sync --frozen --no-dev`，复制 `deploy/home-service.env.example` 到 `/usr/local/etc/home-service.env`（权限 600，**由用户填写**访问密钥、NAS 的 WebDAV、BeeBox 和 Brew 的地址与 token、发信服务的地址和 `HOME_NOTIFY_TOKEN`；Brew、发信服务两组可以留空，留空就不做摘要、不发通知），把 `deploy/com.example.home-service.plist` 里的占位符换成实际值后装成 LaunchDaemon。
 
 检查：
 
 ```bash
-cd home && uv run pytest -q                                              # 108 个测试通过
+cd home && uv run pytest -q                                              # 239 个测试通过
 curl -H "Authorization: Bearer <密钥>" http://<Mac mini 的 Tailscale IP>:8787/health
 ```
 
-`/health` 里 `machines.mac_mini / windows / nas` 的 `online` 都为 `true`。BeeBox 的部署见 [HUA1255/beebox](https://github.com/HUA1255/beebox) 自己的 AI Agent 部署指南。
+`/health` 里 `machines.mac_mini / windows / nas` 的 `online` 都为 `true`；配了 Brew 时 `machines.brew.online` 也为 `true`。BeeBox 的部署见 [HUA1255/beebox](https://github.com/HUA1255/beebox) 自己的 AI Agent 部署指南，Brew 的部署见 [HUA1255/brew](https://github.com/HUA1255/brew) 的 README（即将开源）；两个都跑在 Windows 显卡机上。
 
-**7. 可选：邮件提醒（需要登录 Cloudflare，先征得用户确认）**
+**7. 可选：发信服务（邮件提醒和家里的通知；需要登录 Cloudflare，先征得用户确认）**
 
 ```bash
 cd cloud/reminder
-npm ci && npm test                        # 13 个测试通过
+npm ci && npm test                        # 27 个测试通过
 npx wrangler login                        # 由用户在浏览器里完成
 npx wrangler d1 create beer-reminder      # 把 database_id 填进 wrangler.toml
 npx wrangler d1 migrations apply beer-reminder --remote
 npx wrangler deploy
 ```
 
-把 `wrangler.toml` 里的 `remind.example.com` 换成用户自己域名的子域名；`REMINDER_TOKEN`、`MAIL_FROM`、`MAIL_TO` 用 `wrangler secret put` **由用户输入**，同一个 `REMINDER_TOKEN` 存进 Beer 的 `reminder-api-key`。Email Routing 的开通和收件地址验证见 [cloud/reminder/README.md](cloud/reminder/README.md)。
+把 `wrangler.toml` 里的 `remind.example.com` 换成用户自己域名的子域名；`REMINDER_TOKEN`、`HOME_NOTIFY_TOKEN`、`MAIL_FROM`、`MAIL_TO` 用 `wrangler secret put` **由用户输入**，同一个 `REMINDER_TOKEN` 存进 Beer 的 `reminder-api-key`，同一个 `HOME_NOTIFY_TOKEN` 填进家里服务的 env 文件。两个 token 各管各的接口，Beer 发不了通知，家里也建不了提醒。Email Routing 的开通和收件地址验证见 [cloud/reminder/README.md](cloud/reminder/README.md)。
 
 检查：`curl https://<你的子域名>/health` 返回 `{"ok":true}`；在 Beer 里建一条 5 分钟后的提醒，邮件按时到达（新部署的定时任务大约 3 分钟后才开始触发）。
 
 **8. 改配置地址**
 
-家里服务和提醒服务的地址在 DSH profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（`homeApiBase`、`reminderApiBase`，整体替换，`root` 也要写上），见 [beer/README.md](beer/README.md) 的「配置项与密钥」。
+家里服务和发信服务的地址在 DSH profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（`homeApiBase`、`reminderApiBase`，整体替换，`root` 也要写上），见 [beer/README.md](beer/README.md) 的「配置项与密钥」。
 
 ### 出问题时
 
@@ -266,8 +266,8 @@ npx wrangler deploy
 
 | | 你在场 | 你不在场 |
 | --- | --- | --- |
-| 例子 | 讨论选题、写作、审核平台版本、发布、生成选题简报 | 转写录音；到点发提醒 |
-| 放在 | MacBook（Beer 服务端直接读写本机的库） | 家里的 Mac mini 调度、Windows 显卡转写；提醒放在云端 |
+| 例子 | 讨论选题、写作、审核平台版本、发布、生成选题简报 | 转写录音和视频、整理小红书笔记、摘要；到点发提醒、做完发通知 |
+| 放在 | MacBook（Beer 服务端直接读写本机的库） | 家里的 Mac mini 调度，Windows 上的 BeeBox 转写、Brew 抓取和摘要；邮件放在云端 |
 
 **为什么这样分**：作者经常外出，MacBook 不一定连得上家里。写作、AI 对话、发布只依赖 MacBook 和云端模型，外出照常；转写依赖家里，连不上时**直接失败、不排队**，AI 告诉你「家里暂时连不上」，稍后重试。这样回家的网络只需要「大部分时候能连上」，不用租中继服务器。
 
@@ -276,11 +276,12 @@ npx wrangler deploy
 | 环节 | 选择 | 理由 | 备选 / 为什么没选 |
 | --- | --- | --- | --- |
 | 回家的网络 | **Tailscale** | 不开公网端口；家里服务只在 Tailscale 网络里监听，还要带访问密钥 | 端口映射：暴露在公网 |
-| 家里服务 | **自己写的 Python 服务**（FastAPI + SQLite，LaunchDaemon 常驻） | 转写调度要分步落库、断点重试，用代码写清楚最可靠；LaunchDaemon 不登录也运行 | n8n：复杂的调度逻辑不适合拖拽搭建；交给 AI 执行：不稳定 |
-| 语音转写 | **[BeeBox](https://github.com/HUA1255/beebox)**（Windows 显卡机） | 中文准确、字符级时间戳、说话人分离，统一的 `/v1` 任务接口；视频链接优先用平台字幕 | 云端转写：录音要上传给第三方，长录音按时长收费 |
+| 家里服务 | **自己写的 Python 服务**（FastAPI + SQLite，LaunchDaemon 常驻），**只编排** | 转写调度要分步落库、断点重试，用代码写清楚最可靠；LaunchDaemon 不登录也运行。它不调模型、不抓网页，具体加工都交给节点 | n8n：复杂的调度逻辑不适合拖拽搭建；交给 AI 执行：不稳定 |
+| 语音转写 | **[BeeBox](https://github.com/HUA1255/beebox)**（Windows 显卡机） | 中文准确、字符级时间戳、说话人分离，统一的 `/v1` 任务接口；视频链接默认本地转写（平台自动字幕常有错字），也能要它用平台字幕 | 云端转写：录音要上传给第三方，长录音按时长收费 |
+| 摘要、图文、读图 | **[Brew](https://github.com/HUA1255/brew)**（内容节点，同一台 Windows） | 要联网抓取或调模型的事放一处：解析小红书链接、采集正文和原图、读图、全部摘要。和 BeeBox 用同一种 `/v1` 任务接口，家里服务只要一套调用代码 | 放进家里服务：网关越来越重，换模型、换抓取方式都要动调度代码 |
 | 录音原件 | **NAS 的 WebDAV**，本地只做暂存 | 实测稳定、快；普通 HTTP，不受内核挂载状态影响 | SMB 挂载：macOS 上反复挂载后会僵死，`umount` 也会超时 |
-| 提醒 | **Cloudflare Worker + D1 + Cron** | 不经过家里，MacBook 能上网就能建；每分钟检查，免费版额度远远够用；用自带发信发给自己验证过的邮箱 | GitHub Actions 定时任务：最短 5 分钟一次，整点高峰会延迟甚至丢弃；Worker 直连邮箱 SMTP：要把授权码放到云上 |
-| 模型 | **opencode go**（OpenAI 兼容 `chat/completions`） | 一个账号调多家模型，Beer 和家里服务共用 | — |
+| 提醒和通知 | **一个发信服务**：Cloudflare Worker + D1 + Cron | 不经过家里，MacBook 能上网就能建提醒；每分钟检查，免费版额度远远够用；用自带发信发给自己验证过的邮箱。家里的通知也交给它发，失败由它重试，家里不用再存邮箱密码 | GitHub Actions 定时任务：最短 5 分钟一次，整点高峰会延迟甚至丢弃；家里直连邮箱 SMTP：授权码放在家里，失败重试要自己做 |
+| 模型 | **opencode go**（OpenAI 兼容 `chat/completions`） | 一个账号调多家模型，Beer 和 Brew 共用 | — |
 | 发布 | **Rin 博客自动发布；知乎、小红书做发布包** | Rin 有新建文章和图片上传接口；知乎、小红书没有对个人开放的发布接口 | 浏览器自动化：平台改版就失效，还有账号被限制的风险 |
 | 日程存储 | **库根目录的 `日程.md`**，Obsidian Tasks 写法 | 手机上的 Obsidian 也能看、能勾；Beer 自己的字段写在 `%%beer ...%%` 注释里，阅读视图不显示 | 单独的数据库：Obsidian 里看不到，手机上也没法勾 |
 
@@ -291,14 +292,15 @@ npx wrangler deploy
 | Beer 服务端 | Node.js 22，手写 ESM，**零第三方运行时依赖** | 配置校验用宿主提供的 schemastery；HTTP、文件、钥匙串都用 Node 标准库和 `/usr/bin/security`，包小、没有供应链风险 |
 | Beer 面板 | 单文件 React（`client/beer-client.js`），只 `require('react')` | 宿主直接加载，不需要构建；编辑器（CodeMirror 6）单独打包，进入编辑时才按需加载 |
 | 家里服务 | Python 3.12、FastAPI、标准库 `sqlite3`、httpx，uv 管理 | 每一步状态落库，重启后接着跑；uv 锁文件可复现 |
-| 提醒服务 | Cloudflare Worker + D1 + Cron Triggers | 免费、常在线、不占家里的机器 |
+| 发信服务 | Cloudflare Worker + D1 + Cron Triggers，marked 排版 HTML 邮件 | 免费、常在线、不占家里的机器 |
 | 测试 | `node --test`、pytest、Node 自带的 `node:sqlite` 模拟 D1 | 只通过 HTTP 接口验证外部行为；外部依赖全部用假服务代替 |
 
 ### 安全与数据
 
 - 密钥只存 macOS 钥匙串：设置弹层里的输入框永远是空的、不回显已有值；保存时经标准输入送给 `security`，不出现在进程参数里。
 - 家里服务所有请求都要带 `Authorization: Bearer <访问密钥>`，只在 Tailscale 网络里监听；LaunchDaemon 读不到登录用户的钥匙串，所以它的密钥放在只有本人可读的 env 文件里。
-- 提醒服务只发给 `MAIL_TO`（自己验证过的地址），接口不接受收件人字段。
+- 发信服务只发给 `MAIL_TO`（自己验证过的地址），接口不接受收件人字段；Beer 和家里服务各用一个 token，只能访问自己的接口。
+- 发布时转存外链图片：只接受公网地址，每一跳重定向都重新校验，不会被引去访问内网或 Tailscale 里的机器。
 - 删除先进回收站，只有手动清空才真正删除；保存前检查版本，别处改过就提示冲突、不覆盖。
 - 内容库不进任何远程仓库；第一版不做同步，备份用时间机器。
 
@@ -309,7 +311,7 @@ npx wrangler deploy
 ### 分层总览
 
 <p align="center">
-  <img src="docs/assets/architecture.png" alt="Beer 整体架构：你在 DSH Desktop 里用 Beer 面板或 AI 对话；Beer 服务端在 MacBook 上，读写本机的 Obsidian 库，经 Tailscale 调用家里的 Mac mini 服务（再调用 Windows 上的 BeeBox 转写、把原件存到 NAS），经互联网调用 Cloudflare 提醒服务、opencode go 和 Rin 博客" width="100%">
+  <img src="docs/assets/architecture.png" alt="Beer 整体架构：你在 DSH Desktop 里用 Beer 面板或 AI 对话；Beer 服务端在 MacBook 上，读写本机的 Obsidian 库，经 Tailscale 调用家里的 Mac mini 服务（只编排：再调用 Windows 上的 BeeBox 转写、Brew 解析读图和摘要，把原件存到 NAS），经互联网调用 Cloudflare 发信服务、opencode go 和 Rin 博客" width="100%">
 </p>
 
 ### 一段录音怎么走
@@ -320,13 +322,31 @@ Beer 面板拖入录音（或在对话里让 AI 调用 beer_transcribe_submit）
        └─ 上传   原件写本地暂存 → PUT 到 NAS 的 WebDAV，两步都成功才算上传成功
        └─ 排队   BeeBox POST /v1/files → POST /v1/jobs
        └─ 转写   轮询 GET /v1/jobs/{id}，进度换算成 0–100
-       └─ 摘要   opencode go 先判断类型（会议 / 口述灵感 / 课程讲座），再按类型摘要；发邮件通知
+       └─ 摘要   交给 Brew：先判断类型（会议 / 口述灵感 / 课程讲座），再按类型摘要
+                 → 交给发信服务发通知邮件
        └─ 等 Beer 取回
   └─ Beer 取回文字稿、字幕和摘要，写进 内容库/素材/<日期>-<标题>/
-       └─ 入库   通知家里 POST /recordings/{id}/stored → 清掉本地暂存，删掉 BeeBox 上的任务
+       └─ 入库   通知家里 POST /recordings/{id}/stored → 清掉本地暂存，删掉 BeeBox、Brew 上的任务
 ```
 
-每一步的状态都写进家里服务的 SQLite，失败后从断点重试。视频链接走同一条线，只是第一步换成「提交链接」，有平台字幕时 BeeBox 不进显卡队列。
+每一步的状态都写进家里服务的 SQLite，失败后从断点重试。
+
+### 一条链接怎么走
+
+```text
+Beer 录音分页贴链接（或在对话里让 AI 存素材）
+  └─ Beer 按家里给的平台清单认链接，POST /links
+       ├─ B 站 · YouTube · X · 知乎视频
+       │    BeeBox 下载音轨本地转写（勾「用平台字幕」时有字幕直接用，不进显卡队列）
+       │    → Brew 按「视频」摘要
+       └─ 小红书：先交给 Brew 解析
+            ├─ 视频笔记   视频直链交给 BeeBox 转写 → 摘要（直链过期就重新解析一次）
+            ├─ 图文笔记   Brew 抓正文和原图 → 读图 → 按「图文」摘要
+            └─ 混合笔记   两条分支同时跑，都完成后合成一份摘要
+  └─ Beer 取回，视频存成「视频」条目，图文笔记存成「图文」条目（原图一起存进条目）
+```
+
+清单以外的链接（文章、网页）不交给家里：录音分页的链接框不收，在对话里让 AI 存素材时，Beer 自己抓页面存成「链接」条目。
 
 ### 一篇文章怎么走
 
@@ -336,7 +356,7 @@ Beer 面板拖入录音（或在对话里让 AI 调用 beer_transcribe_submit）
        └─ 成稿后生成 知乎.md、小红书.md（遵守规则库里的硬规则和软规则）
        └─ 发布页：主稿和各平台版本逐行对照，你可以直接改平台版本
        └─ 确认一次 → 主稿状态改为「已确认」
-            └─ Rin 博客：调用新建文章接口，图片一起上传 → 状态「已发布」，链接写进 发布记录.md
+            └─ Rin 博客：调用新建文章接口，本地图片和外链图片一起转存到图床 → 状态「已发布」，链接写进 发布记录.md
             └─ 知乎 / 小红书：生成发布包（文字已复制好、图片已备好），你粘贴并点发布
   └─ 规则学习：对比你改过的平台版本，归纳成观察；同一条观察到 3 次才转为正式规则
 ```
@@ -378,9 +398,9 @@ beer/                  DSH Desktop 工作台包 beer-workbench
   editor/              CodeMirror 6 实时预览编辑器源码
   demo/                演示模式：真后端 + 虚构示例库 + 假外部服务
   test/                接口测试（node --test）
-home/                  家里服务（Mac mini）：录音上传、转写调度、摘要、邮件、原件存 NAS
+home/                  家里服务（Mac mini）：录音上传、链接入口、调度 BeeBox 和 Brew、原件存 NAS、发通知
   deploy/              LaunchDaemon plist 和 env 示例
-cloud/reminder/        云端提醒服务（Cloudflare Worker + D1）
+cloud/reminder/        云端发信服务（Cloudflare Worker + D1）：提醒和通知
 docs/                  架构图、README 配图源文件、截图、布局稿
 GLOSSARY.md            项目术语表（分页、条目、选题、平台版本……）
 ```
@@ -391,7 +411,8 @@ GLOSSARY.md            项目术语表（分页、条目、选题、平台版本
 
 - **依赖 DSH Desktop**：正式使用要装在 DSH Desktop（目标 0.13.2，dsh 运行时 0.2.2-alpha.2）里，宿主接口变化时可能需要跟着改；安装只能由 DSH Desktop 自己的 Agent 完成。
 - **只在 macOS 上跑过**：密钥用 macOS 钥匙串，家里服务按 LaunchDaemon 部署。
-- **转写服务要自备**：家里服务调用 [BeeBox](https://github.com/HUA1255/beebox) 的 `/v1` 接口（客户端见 `home/src/home_service/beebox.py`），BeeBox 需要一台带 NVIDIA 显卡的 Windows 机器。
+- **转写和内容节点要自备**：家里服务调用 [BeeBox](https://github.com/HUA1255/beebox) 的 `/v1` 接口（客户端见 `home/src/home_service/beebox.py`），BeeBox 需要一台带 NVIDIA 显卡的 Windows 机器；摘要和小红书笔记要 [Brew](https://github.com/HUA1255/brew)（客户端见 `brew.py`，Brew 即将开源）。没配 Brew 时录音照常转写，只是不生成摘要，小红书链接直接报错。
+- **小红书要登录态**：小红书拦截时报「需要登录」，cookie 在 Brew 上配置。
 - **模型接口按 opencode go 写的**：调用的是 OpenAI 兼容的 `chat/completions`，限额显示用的是 opencode go 自己的接口。
 - **发布平台是固定的**：自动发布只支持 Rin 博客；知乎、小红书是准备发布包，由你粘贴后手动点发布。
 - **不同步**：内容库只在一台 MacBook 上，没有多设备同步；备份靠时间机器。
@@ -423,34 +444,35 @@ GLOSSARY.md            项目术语表（分页、条目、选题、平台版本
 | --- | --- |
 | `root` | Beer 的数据目录（patch 里给 `dshHomePath('beer')`） |
 | `homeApiBase` | 家里 Mac mini 的地址，默认 `http://mac-mini:8787`，按实际 Tailscale 地址改 |
-| `reminderApiBase` | 云端提醒服务的地址，默认 `https://remind.example.com` |
+| `reminderApiBase` | 云端发信服务的地址，默认 `https://remind.example.com` |
 | `opencodeGoBase` · `platformVersionModel` | 模型服务地址；生成平台版本用的模型 |
 | `rinApiBase` | Rin 博客的地址 |
+| `rinImageHosts` | 自己图床的主机名，发布时这些地址上的图片不转存；`rinApiBase` 的上级域名自动算进去 |
 | `keychainService` | 钥匙串服务名，默认 `beer` |
 | `audioCacheLimitGB` | 录音播放缓存上限，默认 5 |
 
-家里服务的环境变量见 [home/deploy/home-service.env.example](home/deploy/home-service.env.example)，提醒服务的 secret 见 [cloud/reminder/README.md](cloud/reminder/README.md)。
+家里服务的环境变量见 [home/deploy/home-service.env.example](home/deploy/home-service.env.example)，发信服务的 secret 见 [cloud/reminder/README.md](cloud/reminder/README.md)。
 
 ### 注册给 AI 的工具
 
 | 工具 | 用途 |
 | --- | --- |
 | `beer_transcribe_submit` · `status` · `result` | 把本机录音提交给家里转写、查五步进度、取回文字稿和摘要 |
-| `beer_save_material` | 把对话里的链接、图片、PDF 或文字整理成一条素材 |
+| `beer_save_material` | 把对话里的链接、图片、PDF 或文字整理成一条素材；视频和小红书链接交给家里处理 |
 | `beer_reminder_create` · `list` · `cancel` | 建、查、取消邮件提醒（建和取消前先复述确认） |
 | `beer_schedule_create` · `list` · `update` · `complete` · `delete` | 管理 `日程.md` 里的日程和待办，支持拆步骤 |
 
-Beer 面板用的 HTTP 接口都在 `/api/beer/` 下，完整列表见 [beer/README.md](beer/README.md) 的「现有接口」；家里服务的接口见 [home/README.md](home/README.md)，提醒服务的接口见 [cloud/reminder/README.md](cloud/reminder/README.md)。
+Beer 面板用的 HTTP 接口都在 `/api/beer/` 下，完整列表见 [beer/README.md](beer/README.md) 的「现有接口」；家里服务的接口见 [home/README.md](home/README.md)，发信服务的接口见 [cloud/reminder/README.md](cloud/reminder/README.md)。
 
 ### 测试
 
 ```bash
-cd beer && npm ci && npm test                  # 395 个接口测试，node --test
-cd home && uv sync && uv run pytest            # 108 个测试
-cd cloud/reminder && npm ci && npm test        # 13 个测试
+cd beer && npm ci && npm test                  # 450 个接口测试，node --test
+cd home && uv sync && uv run pytest            # 239 个测试
+cd cloud/reminder && npm ci && npm test        # 27 个测试
 ```
 
-测试只通过 HTTP 接口验证外部行为，家里服务、BeeBox、模型、Rin 和 D1 都用假服务代替，不需要真实机器和网络。面板界面不写自动测试，安装后按 [beer/README.md](beer/README.md) 的「真实界面验收」清单手动走一遍。
+测试只通过 HTTP 接口验证外部行为，家里服务、BeeBox、Brew、发信服务、模型、Rin 和 D1 都用假服务代替，不需要真实机器和网络。面板界面不写自动测试，安装后按 [beer/README.md](beer/README.md) 的「真实界面验收」清单手动走一遍。
 
 ### 加一个模块
 
@@ -465,10 +487,10 @@ cd cloud/reminder && npm ci && npm test        # 13 个测试
 ### 延伸阅读
 
 - [beer/README.md](beer/README.md)：Beer 的接口、各分页的行为、日程文件格式、打包与安装、验收清单
-- [home/README.md](home/README.md)：家里服务的接口、调度流程、原件存放、摘要与邮件、部署
-- [cloud/reminder/README.md](cloud/reminder/README.md)：提醒服务的接口、发送与重试、部署
+- [home/README.md](home/README.md)：家里服务的接口、调度流程、链接和小红书、原件存放、摘要与通知、部署
+- [cloud/reminder/README.md](cloud/reminder/README.md)：发信服务的接口、发送与重试、邮件样式、部署
 - [GLOSSARY.md](GLOSSARY.md)：项目术语
 
 ## License
 
-[MIT](LICENSE)。`beer/client/editor.js` 打包了 CodeMirror 等第三方代码，许可证见 [beer/THIRD_PARTY_NOTICES.md](beer/THIRD_PARTY_NOTICES.md)。语音转写服务 [BeeBox](https://github.com/HUA1255/beebox) 是独立项目，采用 GPL-3.0。
+[MIT](LICENSE)。`beer/client/editor.js` 打包了 CodeMirror 等第三方代码，许可证见 [beer/THIRD_PARTY_NOTICES.md](beer/THIRD_PARTY_NOTICES.md)。语音转写服务 [BeeBox](https://github.com/HUA1255/beebox) 是独立项目，采用 GPL-3.0；内容节点 [Brew](https://github.com/HUA1255/brew) 也是独立项目。

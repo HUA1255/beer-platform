@@ -7,7 +7,7 @@
   README 架构图的源文件，宽 1280，配色沿用 README 首图。
   重新生成 PNG（在仓库根目录执行）：
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --hide-scrollbars \
-      --force-device-scale-factor=2 --window-size=1280,860 \
+      --force-device-scale-factor=2 --window-size=1280,900 \
       --screenshot=docs/assets/architecture.png "file://$PWD/docs/assets/architecture.html"
 -->
 <style>
@@ -101,7 +101,7 @@ body {
 <body>
 <div class="title">
   <h1>Be<span>er</span> 整体架构</h1>
-  <p>按「你在不在场」分工：写作在 MacBook，耗时的事交给家里，提醒放在云端</p>
+  <p>按「你在不在场」分工：写作在 MacBook，耗时的事交给家里，提醒和通知放在云端</p>
 </div>
 
 <div class="grid">
@@ -122,8 +122,8 @@ body {
       <div>
         <div class="mods">
           <div class="mod"><b>首页</b><span>等你处理 · 日程 · 月历</span></div>
-          <div class="mod"><b>录音</b><span>流式上传、进度、取回</span></div>
-          <div class="mod"><b>素材 · 选题</b><span>标签表、每日选题简报</span></div>
+          <div class="mod"><b>录音 · 链接</b><span>上传、贴链接、取回</span></div>
+          <div class="mod"><b>素材 · 选题</b><span>录音 · 视频 · 图文 · 简报</span></div>
           <div class="mod"><b>文章</b><span>实时预览编辑、版本检查</span></div>
           <div class="mod"><b>平台版本</b><span>知乎 / 小红书改写</span></div>
           <div class="mod"><b>规则学习</b><span>看 3 次才转成规则</span></div>
@@ -148,21 +148,22 @@ body {
       <div class="card box">
         <div class="hd"><h4>家里</h4><span class="tag ts">Tailscale</span></div>
         <div class="sub">常开、耗时的事；连不上就直接失败，不排队</div>
-        <div class="node hl"><b>Mac mini · 家里服务</b><span>FastAPI + SQLite，LaunchDaemon 常驻；每一步落库，断点重试</span>
-          <div class="chain"><em>上传</em><i>→</i><em>排队</em><i>→</i><em>转写</em><i>→</i><em>摘要</em><i>→</i><em>入库</em></div>
+        <div class="node hl"><b>Mac mini · 家里服务（网关）</b><span>FastAPI + SQLite，只编排、不调模型；每一步落库，断点重试</span>
+          <div class="chain"><em>上传</em><i>→</i><em>转写 · 抓取</em><i>→</i><em>摘要</em><i>→</i><em>入库</em></div>
         </div>
         <div class="down"><svg viewBox="0 0 12 16"><path d="M6 1v12M2 9l4 5 4-5" fill="none" stroke="var(--faint)" stroke-width="1.6" stroke-linecap="round"/></svg></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div class="node" style="margin-top:0"><b>BeeBox</b><span>Windows · GPU 转写<br>视频链接，统一 /v1</span></div>
-          <div class="node" style="margin-top:0"><b>NAS</b><span>WebDAV · 录音原件<br>主副本，只存文件</span></div>
+          <div class="node" style="margin-top:0"><b>BeeBox</b><span>Windows · GPU 转写<br>视频链接、媒体直链</span></div>
+          <div class="node" style="margin-top:0"><b>Brew</b><span>Windows · 内容节点<br>解析 · 读图 · 摘要</span></div>
         </div>
+        <div class="node"><b>NAS</b><span>WebDAV · 录音原件主副本，只存文件</span></div>
       </div>
 
       <div class="card box">
         <div class="hd"><h4>云端</h4><span class="tag net">互联网</span></div>
         <div class="sub">不经过家里，MacBook 能上网就行</div>
-        <div class="node"><b>提醒服务</b><span>Cloudflare Worker + D1<br>每分钟检查，到点发邮件</span></div>
-        <div class="node"><b>opencode go</b><span>选题简报、平台版本、摘要</span></div>
+        <div class="node"><b>发信服务</b><span>Cloudflare Worker + D1<br>到点发提醒，家里完成时发通知</span></div>
+        <div class="node"><b>opencode go</b><span>选题简报、平台版本<br>（摘要、读图由 Brew 调用）</span></div>
         <div class="node"><b>Rin 博客</b><span>新建文章 + 图片上传</span></div>
       </div>
     </section>
@@ -182,7 +183,7 @@ body {
       <ul>
         <li>写作、AI 对话、发布照常</li>
         <li>建提醒照常，到点照发</li>
-        <li>转写连不上家里就直接失败，不排队</li>
+        <li>录音、链接连不上家里就直接失败，不排队</li>
       </ul>
     </div>
     <div class="card" style="--c: var(--ok)">
@@ -190,15 +191,15 @@ body {
       <ul>
         <li>密钥只存 macOS 钥匙串，不回显</li>
         <li>家里服务只在 Tailscale 里监听，要带访问密钥</li>
-        <li>提醒只发给自己验证过的邮箱</li>
+        <li>邮件只发给自己验证过的邮箱</li>
       </ul>
     </div>
     <div class="card" style="--c: var(--warn)">
       <h4>运行形态</h4>
       <ul>
         <li>Beer：一个 tgz，装进 DSH Desktop</li>
-        <li>家里：macOS LaunchDaemon</li>
-        <li>提醒：Workers Free 就够用</li>
+        <li>家里：LaunchDaemon + Windows 服务</li>
+        <li>发信：Workers Free 就够用</li>
       </ul>
     </div>
   </aside>
