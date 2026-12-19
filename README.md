@@ -27,11 +27,11 @@
 | 🔗 **链接直接贴** | B 站、YouTube、X、知乎视频交给 [BeeBox](https://github.com/HUA1255/beebox)，默认下载音轨本地转写，勾「用平台字幕」才用字幕；小红书笔记交给内容节点 [Brew](https://github.com/HUA1255/brew)，视频照样转写，图文笔记抓正文和原图、读出图上的字再摘要。结果和录音一样进素材库 |
 | 💡 **AI 帮忙，但不替你写** | 选题简报里 AI 只提角度，主稿由你自己写；「列提纲、查事实、提反对意见、拟标题」只是把提示放进对话草稿，发不发你说了算 |
 | ✅ **一稿多发，只确认一次** | 成稿后生成知乎版和小红书版，和主稿逐行对照。确认一次：Rin 博客自动发布（Obsidian 里的图片和外链图片一起传到博客图床），知乎、小红书备好发布包 |
-| 🧠 **越用越懂你的风格** | 对比你改过的平台版本，归纳写作偏好；同一条观察到 3 次才转为正式规则，下次生成时自动遵守 |
-| 📅 **日程和提醒在同一个库里** | 日程存在 `日程.md`（Obsidian Tasks 写法），一句话快速添加、重复日程、拆步骤；到点由云端发信服务发邮件，MacBook 关机也不耽误 |
+| 🧠 **越用越懂你的风格** | 打开规则学习，改过平台版本后点「观察改稿」。同一条偏好观察满 3 次，你就可以把它设为硬规则或软规则 |
+| 📅 **日程和提醒在同一个库里** | 日程存在 `日程.md`（Obsidian Tasks 写法），一句话快速添加、拆步骤。每周例会结束后，再打开日程就能看到下一次，提醒设置也跟着走。已建好的提醒由云端到点发邮件，MacBook 关机也不耽误 |
 | 💬 **对话里也能用** | 注册了 12 个 AI 工具：转写、存素材、建提醒、管日程。在 DSH 对话里说一句「周五下午三点提醒我交稿」就行，改动前先复述、等你确认 |
-| 🔍 **全库搜索 ⌘K** | 文章、素材、文字稿、选题简报一起搜，支持 `#标签`、`状态:`、`类型:`；命中文字稿时可以直接从那一秒开始播放 |
-| 🛡️ **改坏了也不怕** | 保存前检查版本，别处改过就提示冲突、不覆盖；删除先进回收站；密钥只存在 macOS 钥匙串里 |
+| 🔍 **全库搜索 ⌘K** | 文章、素材、文字稿、选题简报一起搜，支持 `#标签`、`状态:`、`类型:`；命中录音文字稿时直接从那一秒开始播放，视频则打开原链接 |
+| 🛡️ **改坏了也不怕** | 保存前检查版本，别处改过就提示冲突、不覆盖；删掉的文章和素材先进回收站。Beer 面板里填的密钥只存在 macOS 钥匙串里 |
 
 ## 实测表现
 
@@ -87,6 +87,8 @@ GIF 和四张截图都是 0.1.31 的演示模式录的。
 
 ### 不装 DSH Desktop，先跑起来看看
 
+在仓库根目录运行（需要 Node.js 22+，浏览器要能从 cdnjs 加载 React）：
+
 ```bash
 cd beer && npm ci && npm run demo
 ```
@@ -95,7 +97,7 @@ cd beer && npm ci && npm run demo
 
 ### 正式使用
 
-**运行要求**：macOS、[DSH Desktop](https://dshdesktop.com)（目标 0.13.2，内置 dsh 运行时 0.2.2-alpha.2）、一个 Obsidian 库；自己从源码打包时另需 Node.js 22+。录音和链接转写另需家里服务和 BeeBox，摘要和小红书笔记另需 Brew，邮件提醒和通知另需一个 Cloudflare 账号，都可以以后再加。
+**运行要求**：macOS、[DSH Desktop](https://dshdesktop.com)（目标 0.13.2，内置 dsh 运行时 0.2.2-alpha.2）、一个 Obsidian 库；自己从源码打包时另需 Node.js 22+。录音和链接转写另需家里服务和 BeeBox，摘要和小红书笔记另需 Brew，邮件提醒和通知另需 Cloudflare 账号和域名（部署发信服务用 Node.js 24+），都可以以后再加。
 
 **1. 下载安装包**：在 [Releases](https://github.com/HUA1255/beer-platform/releases/latest) 下载最新的 `beer-workbench-x.y.z.tgz`，不需要克隆仓库、也不需要装 Node。用命令行下载也可以：
 
@@ -153,10 +155,10 @@ Beer 的构建、测试、打包和三个服务的部署都可以交给 Claude C
 sw_vers                     # macOS
 ls -d "/Applications/DSH Desktop.app"
 gh --version                # 下载 Releases 用
-node --version              # 22 或更高；只在从源码打包、部署发信服务时需要
+node --version              # 演示、从源码打包用 22+，部署发信服务用 24+
 ```
 
-检查：前三条正常输出。缺 DSH Desktop、gh 或 Node 时先告诉用户，由用户决定是否安装（没有 gh 也可以在浏览器里从 Releases 页面下载）。
+检查：前两条正常输出。没有 gh 也可以在浏览器里从 Releases 页面下载。要用 Node 时再检查版本，缺工具先告诉用户，由用户决定是否安装。
 
 **2. 获取代码**
 
@@ -181,8 +183,7 @@ tar -tzf beer-workbench-*.tgz | head -20
 用户要求从源码构建时改为：
 
 ```bash
-cd beer && npm ci && npm test       # 全部通过（0.1.31 为 450 个）
-node "/Applications/DSH Desktop.app/Contents/Resources/app.asar.unpacked/node_modules/pnpm/bin/pnpm.cjs" pack
+(cd beer && npm ci && npm test && npm run pack:tgz)   # 0.1.31 为 450 个测试，包在 beer/ 下
 ```
 
 检查：SHA-256 与 Release 说明一致（下载时）；包里有 `package/package.json`、`package/src/index.js`、`package/client/beer-client.js`、`package/cordis.patch.yml`，没有 `test/`、`node_modules/`；tgz 小于 8 MiB。
@@ -204,7 +205,7 @@ dsh --profile web --dump-config | grep -n beer   # 能找到 beer 插件层
 | 账号名 | 什么时候需要 |
 | --- | --- |
 | `opencode-go-api-key` | 选题简报、平台版本、限额显示（模型调用） |
-| `home-api-key` | 用家里服务转写录音 |
+| `home-api-key` | 上传录音、提交链接、取回结果（家里服务的 `HOME_ACCESS_KEY`） |
 | `reminder-api-key` | 用邮件提醒（发信服务的 `REMINDER_TOKEN`） |
 | `rin-admin-username` / `rin-admin-password` | 自动发布到 Rin 博客 |
 
@@ -212,21 +213,27 @@ dsh --profile web --dump-config | grep -n beer   # 能找到 beer 插件层
 
 **6. 可选：家里服务（在 Mac mini 上，需要 sudo，先征得用户确认）**
 
-按 [home/README.md](home/README.md) 的部署步骤：`uv sync --frozen --no-dev`，复制 `deploy/home-service.env.example` 到 `/usr/local/etc/home-service.env`（权限 600，**由用户填写**访问密钥、NAS 的 WebDAV、BeeBox 和 Brew 的地址与 token、发信服务的地址和 `HOME_NOTIFY_TOKEN`；Brew、发信服务两组可以留空，留空就不做摘要、不发通知），把 `deploy/com.example.home-service.plist` 里的占位符换成实际值后装成 LaunchDaemon。
+按 [home/README.md](home/README.md) 的部署步骤，在 `home/` 下运行 `uv sync --frozen --no-dev`，复制 `deploy/home-service.env.example` 到 `/usr/local/etc/home-service.env`（权限 600）。
+
+**由用户填写**访问密钥、NAS 的 WebDAV、BeeBox 和 Brew 的地址与 token、发信服务的地址和 `HOME_NOTIFY_TOKEN`。不用 NAS 时，把 WebDAV 的地址、账号、密码都留空，先建好 `HOME_ORIGINALS_DIR` 指向的目录，录音原件就留在那里。Brew、发信服务的地址和 token 各自成对填写，也可以整组留空，分别跳过摘要、通知。
+
+填好后，把 `deploy/com.example.home-service.plist` 里的占位符换成实际值，装成 LaunchDaemon。
 
 检查：
 
 ```bash
-cd home && uv run pytest -q                                              # 239 个测试通过
-curl -H "Authorization: Bearer <密钥>" http://<Mac mini 的 Tailscale IP>:8787/health
+(cd home && uv run pytest -q)             # 从仓库根目录运行，239 个测试通过
+curl -H "Authorization: Bearer <密钥>" "http://<Mac mini 的 Tailscale IP>:8787/health"
 ```
 
-`/health` 里 `machines.mac_mini / windows / nas` 的 `online` 都为 `true`；配了 Brew 时 `machines.brew.online` 也为 `true`。BeeBox 的部署见 [HUA1255/beebox](https://github.com/HUA1255/beebox) 自己的 AI Agent 部署指南，Brew 的部署见 [HUA1255/brew](https://github.com/HUA1255/brew) 的 README（即将开源）；两个都跑在 Windows 显卡机上。
+`/health` 里 `machines.mac_mini / windows / nas` 的 `online` 都为 `true`；配了 Brew 时 `machines.brew.online` 也为 `true`。两个节点都跑在 Windows 显卡机上，部署见 [BeeBox](https://github.com/HUA1255/beebox) 和 [Brew](https://github.com/HUA1255/brew) 各自的 AI Agent 部署指南。
 
 **7. 可选：发信服务（邮件提醒和家里的通知；需要登录 Cloudflare，先征得用户确认）**
 
+先把 `cloud/reminder/wrangler.toml` 里的 `remind.example.com` 换成自己的子域名。
+
 ```bash
-cd cloud/reminder
+cd cloud/reminder                         # 从仓库根目录进入
 npm ci && npm test                        # 27 个测试通过
 npx wrangler login                        # 由用户在浏览器里完成
 npx wrangler d1 create beer-reminder      # 把 database_id 填进 wrangler.toml
@@ -234,13 +241,15 @@ npx wrangler d1 migrations apply beer-reminder --remote
 npx wrangler deploy
 ```
 
-把 `wrangler.toml` 里的 `remind.example.com` 换成用户自己域名的子域名；`REMINDER_TOKEN`、`HOME_NOTIFY_TOKEN`、`MAIL_FROM`、`MAIL_TO` 用 `wrangler secret put` **由用户输入**，同一个 `REMINDER_TOKEN` 存进 Beer 的 `reminder-api-key`，同一个 `HOME_NOTIFY_TOKEN` 填进家里服务的 env 文件。两个 token 各管各的接口，Beer 发不了通知，家里也建不了提醒。Email Routing 的开通和收件地址验证见 [cloud/reminder/README.md](cloud/reminder/README.md)。
+`REMINDER_TOKEN`、`HOME_NOTIFY_TOKEN`、`MAIL_FROM`、`MAIL_TO` 用 `npx wrangler secret put` **由用户输入**，同一个 `REMINDER_TOKEN` 存进 Beer 的 `reminder-api-key`，同一个 `HOME_NOTIFY_TOKEN` 填进家里服务的 env 文件。两个 token 各管各的接口，Beer 发不了通知，家里也建不了提醒。Email Routing 的开通和收件地址验证见 [cloud/reminder/README.md](cloud/reminder/README.md)。
 
-检查：`curl https://<你的子域名>/health` 返回 `{"ok":true}`；在 Beer 里建一条 5 分钟后的提醒，邮件按时到达（新部署的定时任务大约 3 分钟后才开始触发）。
+检查：`curl -H "Authorization: Bearer <密钥>" "https://<你的子域名>/health"` 返回 `{"ok":true}`。两个 token 都能查，不带 token 会收到 401。
 
 **8. 改配置地址**
 
-家里服务和发信服务的地址在 DSH profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（`homeApiBase`、`reminderApiBase`，整体替换，`root` 也要写上），见 [beer/README.md](beer/README.md) 的「配置项与密钥」。
+在 DSH profile 的 `cordis.patch.yml` 里覆盖 `beer` 这一条的 `config`（整体替换，`root` 也要写上）。家里服务填 `homeApiBase`，发信服务填 `reminderApiBase`，要自动发布到 Rin 博客还要填 `rinApiBase`（不带 `/api`），见 [beer/README.md](beer/README.md) 的「配置项与密钥」。
+
+检查：齿轮里显示的地址和填写的一致。配了邮件提醒的话，在 Beer 里建一条 5 分钟后的提醒，确认邮件按时到达（新部署的定时任务大约 3 分钟后才开始触发）。
 
 ### 出问题时
 
@@ -260,7 +269,7 @@ npx wrangler deploy
 | **内容放在 Obsidian 库** | 普通 Markdown 文件，换工具也带得走；在 Obsidian 里写作、手机上看日程都照常 | 自建数据库：内容被锁在程序里，Obsidian 里看不到 |
 | **固定流水线，只有一个确认点** | 步骤事先写好，AI 只负责其中几步；所有平台版本在同一个界面里看一遍、确认一次 | 让 AI 自由编排：结果不稳定，也不清楚它改了什么 |
 
-**谁写什么**：你只改主稿 `index.md`；程序只新建文件，或改它自己生成的文件（平台版本、发布记录、素材）。唯一例外是你确认发布之后，程序会改主稿开头的状态字段，不碰正文。
+**谁写什么**：你写主稿 `index.md`，Beer 按主稿生成平台版本。哪一版你动手改过，重新生成时 Beer 就提示你主稿改了哪些地方，不覆盖那一版。确认发布后，程序只改主稿开头的状态和状态时间，不碰正文。
 
 ### 机器分工：按「你在不在场」
 
@@ -279,7 +288,7 @@ npx wrangler deploy
 | 家里服务 | **自己写的 Python 服务**（FastAPI + SQLite，LaunchDaemon 常驻），**只编排** | 转写调度要分步落库、断点重试，用代码写清楚最可靠；LaunchDaemon 不登录也运行。它不调模型、不抓网页，具体加工都交给节点 | n8n：复杂的调度逻辑不适合拖拽搭建；交给 AI 执行：不稳定 |
 | 语音转写 | **[BeeBox](https://github.com/HUA1255/beebox)**（Windows 显卡机） | 中文准确、字符级时间戳、说话人分离，统一的 `/v1` 任务接口；视频链接默认本地转写（平台自动字幕常有错字），也能要它用平台字幕 | 云端转写：录音要上传给第三方，长录音按时长收费 |
 | 摘要、图文、读图 | **[Brew](https://github.com/HUA1255/brew)**（内容节点，同一台 Windows） | 要联网抓取或调模型的事放一处：解析小红书链接、采集正文和原图、读图、全部摘要。和 BeeBox 用同一种 `/v1` 任务接口，家里服务只要一套调用代码 | 放进家里服务：网关越来越重，换模型、换抓取方式都要动调度代码 |
-| 录音原件 | **NAS 的 WebDAV**，本地只做暂存 | 实测稳定、快；普通 HTTP，不受内核挂载状态影响 | SMB 挂载：macOS 上反复挂载后会僵死，`umount` 也会超时 |
+| 录音原件 | **NAS 的 WebDAV**，没配 NAS 就留在 Mac mini 上 | 实测稳定、快；普通 HTTP，不受内核挂载状态影响 | SMB 挂载：macOS 上反复挂载后会僵死，`umount` 也会超时 |
 | 提醒和通知 | **一个发信服务**：Cloudflare Worker + D1 + Cron | 不经过家里，MacBook 能上网就能建提醒；每分钟检查，免费版额度远远够用；用自带发信发给自己验证过的邮箱。家里的通知也交给它发，失败由它重试，家里不用再存邮箱密码 | GitHub Actions 定时任务：最短 5 分钟一次，整点高峰会延迟甚至丢弃；家里直连邮箱 SMTP：授权码放在家里，失败重试要自己做 |
 | 模型 | **opencode go**（OpenAI 兼容 `chat/completions`） | 一个账号调多家模型，Beer 和 Brew 共用 | — |
 | 发布 | **Rin 博客自动发布；知乎、小红书做发布包** | Rin 有新建文章和图片上传接口；知乎、小红书没有对个人开放的发布接口 | 浏览器自动化：平台改版就失效，还有账号被限制的风险 |
@@ -297,11 +306,11 @@ npx wrangler deploy
 
 ### 安全与数据
 
-- 密钥只存 macOS 钥匙串：设置弹层里的输入框永远是空的、不回显已有值；保存时经标准输入送给 `security`，不出现在进程参数里。
+- Beer 的密钥只存 macOS 钥匙串。设置弹层里的输入框永远是空的、不回显已有值；保存时经标准输入送给 `security`，不出现在进程参数里。
 - 家里服务所有请求都要带 `Authorization: Bearer <访问密钥>`，只在 Tailscale 网络里监听；LaunchDaemon 读不到登录用户的钥匙串，所以它的密钥放在只有本人可读的 env 文件里。
 - 发信服务只发给 `MAIL_TO`（自己验证过的地址），接口不接受收件人字段；Beer 和家里服务各用一个 token，只能访问自己的接口。
 - 发布时转存外链图片：只接受公网地址，每一跳重定向都重新校验，不会被引去访问内网或 Tailscale 里的机器。
-- 删除先进回收站，只有手动清空才真正删除；保存前检查版本，别处改过就提示冲突、不覆盖。
+- 文章和素材删了先进回收站，手动清空才真正删除。从录音分页删掉一条记录，对应的素材也进回收站，本机的播放缓存会清掉，NAS 上的原件不动。
 - 内容库不进任何远程仓库；第一版不做同步，备份用时间机器。
 
 ---
@@ -319,17 +328,18 @@ npx wrangler deploy
 ```text
 Beer 面板拖入录音（或在对话里让 AI 调用 beer_transcribe_submit）
   └─ Beer 流式转发给家里 POST /recordings（守背压，1 GB 只占几 MB 内存）
-       └─ 上传   原件写本地暂存 → PUT 到 NAS 的 WebDAV，两步都成功才算上传成功
+       └─ 上传   原件先写到 Mac mini，配了 WebDAV 还要 PUT 到 NAS，成功后才算上传完
        └─ 排队   BeeBox POST /v1/files → POST /v1/jobs
        └─ 转写   轮询 GET /v1/jobs/{id}，进度换算成 0–100
        └─ 摘要   交给 Brew：先判断类型（会议 / 口述灵感 / 课程讲座），再按类型摘要
                  → 交给发信服务发通知邮件
-       └─ 等 Beer 取回
+       └─ 等 Beer 取回（打开 Beer、选好库就取一次，之后每分钟取一次，也能手动取）
   └─ Beer 取回文字稿、字幕和摘要，写进 内容库/素材/<日期>-<标题>/
-       └─ 入库   通知家里 POST /recordings/{id}/stored → 清掉本地暂存，删掉 BeeBox、Brew 上的任务
+       └─ 入库   通知家里 POST /recordings/{id}/stored → 删掉 BeeBox 上的任务
+                 配了 WebDAV 就清掉 Mac mini 上的暂存，没配就把原件留在原目录
 ```
 
-每一步的状态都写进家里服务的 SQLite，失败后从断点重试。
+每一步的状态都写进家里服务的 SQLite，失败后从断点重试。摘要失败了，重试时只重做摘要，录音不用再转写。想换个类型重新总结，文字稿和字幕也都不动。
 
 ### 一条链接怎么走
 
@@ -343,22 +353,24 @@ Beer 录音分页贴链接（或在对话里让 AI 存素材）
             ├─ 视频笔记   视频直链交给 BeeBox 转写 → 摘要（直链过期就重新解析一次）
             ├─ 图文笔记   Brew 抓正文和原图 → 读图 → 按「图文」摘要
             └─ 混合笔记   两条分支同时跑，都完成后合成一份摘要
-  └─ Beer 取回，视频存成「视频」条目，图文笔记存成「图文」条目（原图一起存进条目）
+  └─ Beer 取回，视频存成「视频」条目，图文和混合笔记存成「图文」条目（带原文和原图，混合笔记另有文字稿和字幕）
 ```
 
-清单以外的链接（文章、网页）不交给家里：录音分页的链接框不收，在对话里让 AI 存素材时，Beer 自己抓页面存成「链接」条目。
+录音分页里，X 只收单条帖子，知乎只收 `/zvideo/` 视频。X 帖子里没有视频，Beer 就按普通链接存进素材库，抓不到页面也留个标题和链接。图文和混合笔记入库后，家里服务会删除 Brew 上的采集任务和原图。
+
+清单以外的链接（比如知乎文章和回答）不交给家里。录音分页的链接框不收，在对话里让 AI 存素材时，Beer 自己抓页面存成「链接」条目。
 
 ### 一篇文章怎么走
 
 ```text
 选题简报（每天第一次打开 Beer 时生成，AI 只提角度）
   └─ 建选题 → 你在 Obsidian 或 Beer 里写主稿 index.md：选题 → 草稿 → 成稿
-       └─ 成稿后生成 知乎.md、小红书.md（遵守规则库里的硬规则和软规则）
-       └─ 发布页：主稿和各平台版本逐行对照，你可以直接改平台版本
+       └─ 成稿后生成 知乎.md、小红书.md（打开规则学习后，生成时参考软规则，生成后检查硬规则）
+       └─ 发布页：主稿和各平台版本逐行对照，想改哪一版就在 Obsidian 里改对应的文件
        └─ 确认一次 → 主稿状态改为「已确认」
             └─ Rin 博客：调用新建文章接口，本地图片和外链图片一起转存到图床 → 状态「已发布」，链接写进 发布记录.md
-            └─ 知乎 / 小红书：生成发布包（文字已复制好、图片已备好），你粘贴并点发布
-  └─ 规则学习：对比你改过的平台版本，归纳成观察；同一条观察到 3 次才转为正式规则
+            └─ 知乎 / 小红书：哪一版生成过就备好哪一份发布包，你复制文字、上传图片，自己点发布
+  └─ 规则学习（默认关闭）：成稿时在「文章」里点「观察改稿」，同一条观察满 3 次，去「规则」里转正
 ```
 
 ### 关键设计
@@ -411,8 +423,8 @@ GLOSSARY.md            项目术语表（分页、条目、选题、平台版本
 
 - **依赖 DSH Desktop**：正式使用要装在 DSH Desktop（目标 0.13.2，dsh 运行时 0.2.2-alpha.2）里，宿主接口变化时可能需要跟着改；安装只能由 DSH Desktop 自己的 Agent 完成。
 - **只在 macOS 上跑过**：密钥用 macOS 钥匙串，家里服务按 LaunchDaemon 部署。
-- **转写和内容节点要自备**：家里服务调用 [BeeBox](https://github.com/HUA1255/beebox) 的 `/v1` 接口（客户端见 `home/src/home_service/beebox.py`），BeeBox 需要一台带 NVIDIA 显卡的 Windows 机器；摘要和小红书笔记要 [Brew](https://github.com/HUA1255/brew)（客户端见 `brew.py`，Brew 即将开源）。没配 Brew 时录音照常转写，只是不生成摘要，小红书链接直接报错。
-- **小红书要登录态**：小红书拦截时报「需要登录」，cookie 在 Brew 上配置。
+- **转写和内容节点要自备**：家里服务调用 [BeeBox](https://github.com/HUA1255/beebox) 的 `/v1` 接口（客户端见 `home/src/home_service/beebox.py`），BeeBox 需要一台带 NVIDIA 显卡的 Windows 机器；摘要和小红书笔记要 [Brew](https://github.com/HUA1255/brew)（客户端见 `home/src/home_service/brew.py`）。没配 Brew 时录音照常转写，只是不生成摘要，小红书链接直接报错。
+- **小红书有时要登录**：被拦截时会提示「需要登录」，在 Brew 上配置 cookie 后重试。
 - **模型接口按 opencode go 写的**：调用的是 OpenAI 兼容的 `chat/completions`，限额显示用的是 opencode go 自己的接口。
 - **发布平台是固定的**：自动发布只支持 Rin 博客；知乎、小红书是准备发布包，由你粘贴后手动点发布。
 - **不同步**：内容库只在一台 MacBook 上，没有多设备同步；备份靠时间机器。
@@ -467,9 +479,9 @@ Beer 面板用的 HTTP 接口都在 `/api/beer/` 下，完整列表见 [beer/REA
 ### 测试
 
 ```bash
-cd beer && npm ci && npm test                  # 450 个接口测试，node --test
-cd home && uv sync && uv run pytest            # 239 个测试
-cd cloud/reminder && npm ci && npm test        # 27 个测试
+(cd beer && npm ci && npm test)             # Node.js 22+，450 个接口测试，node --test
+(cd home && uv sync && uv run pytest)       # Python 3.12+，239 个测试
+(cd cloud/reminder && npm ci && npm test)   # Node.js 24+，27 个测试
 ```
 
 测试只通过 HTTP 接口验证外部行为，家里服务、BeeBox、Brew、发信服务、模型、Rin 和 D1 都用假服务代替，不需要真实机器和网络。面板界面不写自动测试，安装后按 [beer/README.md](beer/README.md) 的「真实界面验收」清单手动走一遍。
