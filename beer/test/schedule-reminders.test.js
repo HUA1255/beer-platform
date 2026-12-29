@@ -334,7 +334,7 @@ test('未知 %%beer%% 字段原样保留，提醒编号更新不丢字段', asyn
 })
 
 test('列表小标签：默认显示下一次提醒时刻，提前 N 分钟显示 N，off 不显示；没建成显示错误', async t => {
-  const beer = await startBeer(t, {
+  const { beer } = await setup(t, {
     vault: {
       [SCHEDULE]: lines(
         line({ time: '14:00–15:00', title: '默认', beer: 'id=default src=对话 remind=default reminder=r1,r2', tasks: '📅 2026-11-18' }),

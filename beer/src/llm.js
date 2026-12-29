@@ -15,6 +15,7 @@ export async function chatText(ctx, messages, options = {}) {
   const model = options.model || ctx.config.platformVersionModel || DEFAULT_TEXT_MODEL
   const temperature = typeof options.temperature === 'number' ? options.temperature : 0.7
 
+  const base = ctx.config.opencodeGoBase
   let key
   try {
     key = await ctx.secrets.get('opencode-go-api-key')
@@ -25,7 +26,7 @@ export async function chatText(ctx, messages, options = {}) {
     throw new HttpError(503, 'model_no_key', '钥匙串里还没有 opencode go 的 API key（账号名 opencode-go-api-key）')
   }
 
-  const url = String(ctx.config.opencodeGoBase || '').replace(/\/+$/, '') + CHAT_PATH
+  const url = base + CHAT_PATH
   let res
   try {
     res = await ctx.fetch(url, {
@@ -37,7 +38,7 @@ export async function chatText(ctx, messages, options = {}) {
         'x-opencode-session': `beer-${randomBytes(8).toString('hex')}`,
       },
       body: JSON.stringify({ model, messages, temperature }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: 'error', signal: ctx.services.signal('opencode', TIMEOUT_MS),
     })
   } catch {
     throw new HttpError(502, 'model_unreachable', '连不上 opencode go 的模型接口（或超时），没有生成内容')

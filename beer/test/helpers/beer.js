@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, writeFile, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname, sep } from 'node:path'
 import { createBeerContext, createBeerHandler } from '../../src/app.js'
+import { secretAccount } from '../../src/services.js'
 
 export const PREFIX = '/api/beer'
 
@@ -71,10 +72,17 @@ export async function call(baseUrl, method, path, body) {
 }
 
 /** 测试用的假钥匙串：set 直接改 values（传进来的对象），之后 get 读到新值。 */
-export function fakeSecrets(values = {}) {
+export function fakeSecrets(values = {}, config = {}) {
+  // 测试夹具用短名称注入的凭据仅属于明确指定的初始地址。
+  const keys = {
+    'home-api-key': config.homeApiBase, 'reminder-api-key': config.reminderApiBase,
+    'opencode-go-api-key': config.opencodeGoBase, 'rin-admin-username': config.rinApiBase, 'rin-admin-password': config.rinApiBase,
+  }
+  const aliases = new Map(Object.entries(keys).filter(([, url]) => url)
+    .map(([key, url]) => [secretAccount(key, url.replace(/\/+$/, '')), key]))
   return {
-    get: async name => values[name],
-    set: async (name, value) => { values[name] = value },
+    get: async name => values[aliases.get(name) ?? name],
+    set: async (name, value) => { values[aliases.get(name) ?? name] = value },
   }
 }
 
@@ -93,7 +101,7 @@ export function fakeSecrets(values = {}) {
 export async function startBeer(t, options = {}) {
   const dataDir = options.dataDir ?? await makeTempDir(t, 'beer-data-')
   const vault = options.vault === false ? undefined : await makeTempDir(t, 'beer-vault-', options.vault ?? {})
-  const secrets = typeof options.secrets?.get === 'function' ? options.secrets : fakeSecrets(options.secrets)
+  const secrets = typeof options.secrets?.get === 'function' ? options.secrets : fakeSecrets(options.secrets, options.config)
   const config = { root: dataDir, ...options.config }
   const context = createBeerContext({ config, secrets, now: options.now, fetch: options.fetch, lookup: options.lookup })
   const server = await listen(t, createBeerHandler({ context }))

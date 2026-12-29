@@ -6,6 +6,10 @@
 //   2. 用户确认后带同一个 confirmToken 再调用 → 才真正写文件；确认码是 kind + 全部可改内容的指纹，
 //      内容改了就对不上（409 confirm_mismatch），必须重新复述。
 //
+// 建日程有两条确认路：对话里带确认码再调用，或首页卡片点「加入日程」（#87）。两条路都先在同一把锁里
+// 「认领」这次确认（`schedule-confirmed` 状态按库记下确认码），已经被另一边认领过就不再写，
+// 返回已有的编号；重新复述同一批内容时清掉这条记录，用户真想再加一遍还能加。
+//
 // 改、删、完成执行时都重新读一遍 `日程.md`，用 mergeIntoLatest 按 id 找到最新那一行再改，
 // 所以确认前后用户在 Obsidian 里的修改不会被整文件覆盖。
 //
@@ -21,7 +25,6 @@ import {
   deleteItem,
   durationMinutesOf,
   humanMinutes,
-  loadFreshSchedule,
   loadSchedule,
   normalizeNewItem,
   parseSchedule,
@@ -32,6 +35,10 @@ import { GROUP_LABELS, WEEKDAY_NAMES, flattenItems } from './schedule-shared.js'
 import { resolveVault } from './vault.js'
 
 export const SCHEDULE_PENDING_KEY = 'schedule-pending'
+export const SCHEDULE_CONFIRMED_KEY = 'schedule-confirmed'
+// 已确认记录只用来挡「另一边再确认一次」，留两周、最多 100 条就够。
+const CONFIRMED_KEEP_MS = 14 * 24 * 60 * 60 * 1000
+const CONFIRMED_MAX = 100
 const MAX_BATCH = 20
 const GROUPS = ['all', 'overdue', 'today', 'week', 'later', 'unscheduled', 'done']
 const ITEM_FIELDS = [
@@ -129,7 +136,7 @@ function humanDuration(duration) {
  * 一条日程的复述：`11 月 20 日（周五）10:00–11:00 —— 某公司终面（#面试 · 来源 对话）`。
  * 时间必须写成具体日期 + 星期 + 时刻，让用户确认时看得到真正会写进文件的内容。
  */
-function describeLine(item, now) {
+function describeLine(ctx, item, now) {
   const day = item.scheduled ?? item.due
   const clock = item.time ? item.time + (item.endTime ? `–${item.endTime}` : '') : ''
   let when
@@ -155,7 +162,7 @@ function describeLine(item, now) {
   if (item.recurrence) meta.push(`🔁 ${item.recurrence}`)
   // 有日期 / 时刻时把父事项的预估放在括号里；没排期时 `when` 里已经写了，不重复。
   if (item.duration && (clock || item.scheduled || item.due)) meta.push(humanDuration(item.duration))
-  const reminder = remindSummary(item)
+  const reminder = ctx.capabilities?.reminder === false ? null : remindSummary(item)
   if (reminder) meta.push(reminder)
   if (Array.isArray(item.subtasks) && item.subtasks.length) {
     // 每一步带自己的预估，用户确认时能看到「写讲解稿（约 2 小时）」这样的拆分。
@@ -191,12 +198,35 @@ async function currentVaultOrNull(ctx) {
   }
 }
 
-/** 某次建日程复述后记下待确认结果；同一批内容重复复述只更新，不堆多条。 */
-async function addPending(ctx, { items, source, token }) {
+/** 一批条目的标题集合：AI 没带旧确认码时，用它认出「改过再复述」的旧版本。 */
+function titleKey(items) {
+  return (Array.isArray(items) ? items : [])
+    .map(item => String(item?.title ?? '').trim())
+    .sort()
+    .join('\n')
+}
+
+/**
+ * 某次建日程复述后记下待确认结果，替换掉它的旧版本（#87）：
+ * - 同一批内容重复复述只更新，不堆多条；
+ * - 带 replacesConfirmToken 时，那次复述留下的待确认条目被替换；
+ * - 没带时，标题集合完全相同的旧条目也当成旧版本替换（截图里「改成排到今天」就是这样）。
+ * 重新复述也会清掉这批内容的已确认记录，用户想再加一遍时能正常确认。
+ */
+async function addPending(ctx, { items, source, token, replacesToken }) {
   const vault = await resolveVault(ctx)
+  const titles = titleKey(items)
   return withPendingLock(ctx, async () => {
     const entries = await readPendingEntries(ctx)
-    const kept = entries.filter(entry => entry?.vault !== vault || entryToken(entry) !== token)
+    const kept = entries.filter(entry => {
+      if (entry?.vault !== vault) return true
+      const old = entryToken(entry)
+      if (old === token || (replacesToken && old === replacesToken)) return false
+      return titleKey(entry.items) !== titles
+    })
+    const records = await readConfirmed(ctx)
+    const keptRecords = records.filter(record => record?.vault !== vault || record?.token !== token)
+    if (keptRecords.length !== records.length) await writeConfirmed(ctx, keptRecords)
     const entry = {
       id: `sp-${randomBytes(4).toString('hex')}`,
       items: items.map(publicItem),
@@ -209,15 +239,86 @@ async function addPending(ctx, { items, source, token }) {
   })
 }
 
-/** 执行成功后清掉和这次内容对应的待确认条目（其他批次 / 其他库不动）。 */
-async function clearPending(ctx, token) {
-  const vault = await currentVaultOrNull(ctx)
-  if (!vault) return
-  await withPendingLock(ctx, async () => {
+// ---- 已确认记录（#87）：卡片和对话两条确认路共用 ----
+
+async function readConfirmed(ctx) {
+  const value = await ctx.state.get(SCHEDULE_CONFIRMED_KEY)
+  return Array.isArray(value?.records) ? value.records : []
+}
+
+async function writeConfirmed(ctx, records) {
+  const now = ctx.now().getTime()
+  const fresh = records
+    .filter(record => now - Date.parse(record?.confirmedAt ?? '') < CONFIRMED_KEEP_MS)
+    .slice(-CONFIRMED_MAX)
+  await ctx.state.set(SCHEDULE_CONFIRMED_KEY, { records: fresh })
+}
+
+/**
+ * 认领一次建日程确认。卡片传 entryId，对话传 token；在待确认的同一把锁里：
+ * - 这批内容已经被认领过 → 返回 { already }，顺手清掉同内容的待确认条目；
+ * - 卡片的条目不在了 → 返回 { missing: true }；
+ * - 否则取走同内容的待确认条目、记下认领，返回 { claimed: true, token, removed }。
+ * 调用方写完后用 finishConfirm 补上编号，写失败时用 releaseConfirm 撤销认领。
+ */
+async function claimConfirm(ctx, vault, { entryId, token }) {
+  return withPendingLock(ctx, async () => {
     const entries = await readPendingEntries(ctx)
-    const kept = entries.filter(entry => entry?.vault !== vault || entryToken(entry) !== token)
-    if (kept.length !== entries.length) await writePendingEntries(ctx, kept)
+    let claimToken = token
+    if (entryId) {
+      const entry = entries.find(item => item?.id === entryId && item?.vault === vault)
+      if (!entry) return { missing: true }
+      claimToken = entryToken(entry)
+    }
+    const sameBatch = entry => entry?.vault === vault && entryToken(entry) === claimToken
+    const kept = entries.filter(entry => !sameBatch(entry))
+    const removed = entries.filter(sameBatch)
+    if (removed.length) await writePendingEntries(ctx, kept)
+
+    const records = await readConfirmed(ctx)
+    const already = records.find(record => record?.vault === vault && record?.token === claimToken)
+    if (already) return { already, removed }
+    await writeConfirmed(ctx, [...records, {
+      token: claimToken, vault, ids: [], confirmedAt: ctx.now().toISOString(),
+    }])
+    return { claimed: true, token: claimToken, removed }
   })
+}
+
+async function finishConfirm(ctx, vault, token, ids) {
+  await withPendingLock(ctx, async () => {
+    const records = await readConfirmed(ctx)
+    const record = records.find(item => item?.vault === vault && item?.token === token)
+    if (!record) return
+    record.ids = ids
+    await writeConfirmed(ctx, records)
+  })
+}
+
+async function releaseConfirm(ctx, vault, token) {
+  await withPendingLock(ctx, async () => {
+    const records = await readConfirmed(ctx)
+    const kept = records.filter(item => item?.vault !== vault || item?.token !== token)
+    if (kept.length !== records.length) await writeConfirmed(ctx, kept)
+  })
+}
+
+/** 当前库最近一次确认的时间；首页卡片看到它变了就让左栏和小月历重读。 */
+async function lastConfirmedAt(ctx, vault) {
+  const records = await readConfirmed(ctx)
+  let latest = null
+  for (const record of records) {
+    if (record?.vault !== vault || typeof record.confirmedAt !== 'string') continue
+    if (!latest || record.confirmedAt > latest) latest = record.confirmedAt
+  }
+  return latest
+}
+
+function alreadyText(record) {
+  const ids = Array.isArray(record?.ids) ? record.ids : []
+  return ids.length
+    ? `这批日程已经加入过了（编号 ${ids.join('、')}），没有再写一份。`
+    : '这批日程正在另一边加入，没有再写一份。'
 }
 
 /**
@@ -234,14 +335,14 @@ export async function listPendingSchedules(ctx) {
       .filter(entry => entry?.vault === vault)
       .map(entry => ({
         ...entry,
-        items: (Array.isArray(entry.items) ? entry.items : []).map(item => pendingItemView(item, now)),
+        items: (Array.isArray(entry.items) ? entry.items : []).map(item => pendingItemView(ctx, item, now)),
       }))
   })
 }
 
-function pendingItemView(item, now) {
+function pendingItemView(ctx, item, now) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item
-  const view = { ...item, reminderLabel: pendingReminderLabel(item, now) }
+  const view = { ...item, reminderLabel: ctx.capabilities?.reminder === false ? null : pendingReminderLabel(item, now) }
   const minutes = durationMinutesOf(item.duration)
   if (minutes != null) view.durationMinutes = minutes
   return view
@@ -296,11 +397,14 @@ export async function acceptPendingSchedule(ctx, id) {
   const vault = await currentVaultOrNull(ctx)
   if (!vault) throw new HttpError(409, 'vault_unset', '还没选 Obsidian 库，先选库再加入日程')
 
-  const claimed = await removePendingSchedule(ctx, id)
-  if (!claimed.removed) {
+  const claimed = await claimConfirm(ctx, vault, { entryId: id })
+  if (claimed.missing) {
     throw new HttpError(404, 'schedule_pending_missing', '这条识别结果已经加入过或不存在，刷新后再看')
   }
-  const entry = claimed.entry
+  if (claimed.already) {
+    throw new HttpError(404, 'schedule_pending_missing', `${alreadyText(claimed.already)}刷新后再看`)
+  }
+  const entry = claimed.removed.find(item => item.id === id)
   const source = entry.source || '对话'
   const items = Array.isArray(entry.items) ? entry.items : []
   const created = []
@@ -315,10 +419,16 @@ export async function acceptPendingSchedule(ctx, id) {
     if (index < items.length) {
       await restorePending(ctx, { ...entry, items: items.slice(index) }).catch(() => {})
     }
+    // 一条都没写成就撤销认领，对话里还能确认；写成了一部分就留着记录，挡住对话里把整批再写一遍。
+    const settle = created.length
+      ? finishConfirm(ctx, vault, claimed.token, created.map(item => item.id))
+      : releaseConfirm(ctx, vault, claimed.token)
+    await settle.catch(() => {})
     if (e instanceof HttpError) throw e
     throw new HttpError(500, 'schedule_pending_accept_failed',
       `加入日程失败：${e?.message ?? e}。已经加入的不会重复，剩下的可以再点一次`)
   }
+  await finishConfirm(ctx, vault, claimed.token, created.map(item => item.id)).catch(() => {})
 
   return {
     entryId: entry.id,
@@ -341,7 +451,13 @@ export async function acceptPendingSchedule(ctx, id) {
  * 和 schedule.register 一起注册；卡片列表只回当前库的条目。
  */
 export function registerPendingScheduleRoutes(router, ctx) {
-  router.get('/schedule/pending', async () => ({ entries: await listPendingSchedules(ctx) }))
+  router.get('/schedule/pending', async () => {
+    const vault = await currentVaultOrNull(ctx)
+    return {
+      entries: await listPendingSchedules(ctx),
+      confirmedAt: vault ? await lastConfirmedAt(ctx, vault) : null,
+    }
+  })
 
   router.post('/schedule/pending/accept', async req => {
     const body = (await req.json()) ?? {}
@@ -364,16 +480,17 @@ export function registerPendingScheduleRoutes(router, ctx) {
  * 建日程。第一次只复述（并记下待确认），带 confirmToken 才写 `日程.md`。
  * 一次可以建多条：一封邮件里有几轮面试就放几条。
  */
-export async function createScheduleItems(ctx, { items, confirmToken } = {}) {
+export async function createScheduleItems(ctx, { items, confirmToken, replacesConfirmToken } = {}) {
   const normalized = normalizeNewItems(ctx, items)
   const publicItems = normalized.map(publicItem)
   const token = fingerprint('create', publicItems)
   const now = ctx.now()
-  const lines = publicItems.map(item => `· ${describeLine(item, now)}`)
+  const lines = publicItems.map(item => `· ${describeLine(ctx, item, now)}`)
 
   if (!confirmToken) {
     const source = publicItems.find(item => item.source)?.source ?? '对话'
-    await addPending(ctx, { items: publicItems, source, token })
+    const replacesToken = typeof replacesConfirmToken === 'string' ? replacesConfirmToken : ''
+    await addPending(ctx, { items: publicItems, source, token, replacesToken })
     return {
       confirmToken: token,
       text: [
@@ -381,13 +498,28 @@ export async function createScheduleItems(ctx, { items, confirmToken } = {}) {
         ...lines,
         '',
         '还没加入日程。请把上面的列表原样复述给用户（日期 + 星期 + 时刻都要说清楚），并问「确认吗？」；',
-        `用户确认后，用同样的 items 和 confirmToken: "${token}" 再调用一次才会真正写进 日程.md。用户要改就改完重新调用（不带 confirmToken）。`,
+        `用户确认后，用同样的 items 和 confirmToken: "${token}" 再调用一次才会真正写进 日程.md。用户要改就改完重新调用（不带 confirmToken，带 replacesConfirmToken: "${token}"，首页卡片上的旧版本会被替换）。`,
+        '用户也可能在首页卡片上点「加入日程」；之后再带 confirmToken 调用会返回「已经加入过」，不会重复写。',
       ].join('\n'),
     }
   }
   if (confirmToken !== token) {
     throw new HttpError(409, 'confirm_mismatch',
       '确认码和这批日程对不上（内容改过或日期已变），还没建。请不带 confirmToken 重新调用，拿到新的复述给用户确认')
+  }
+
+  // #87：和首页卡片抢同一次确认。卡片先加入过就不再写，把已有编号告诉 AI。
+  // 还没选库时不认领，交给下面的 createItem 报「先选库」。
+  const vault = await currentVaultOrNull(ctx)
+  const claimed = vault ? await claimConfirm(ctx, vault, { token }) : null
+  if (claimed?.already) {
+    const ids = Array.isArray(claimed.already.ids) ? claimed.already.ids : []
+    return {
+      alreadyCreated: true,
+      created: ids.map(id => ({ id })),
+      reminderError: null,
+      text: `${alreadyText(claimed.already)}请告诉用户这批已经在日程里了，不用再确认。`,
+    }
   }
 
   const created = []
@@ -398,15 +530,23 @@ export async function createScheduleItems(ctx, { items, confirmToken } = {}) {
       created.push(result.item)
     }
   } catch (e) {
+    if (claimed?.claimed) {
+      // 一条都没写成：撤销认领，卡片上的条目放回去；写成一部分：留着记录，别让卡片再把整批写一遍。
+      const settle = created.length
+        ? finishConfirm(ctx, vault, token, created.map(item => item.id))
+        : releaseConfirm(ctx, vault, token)
+          .then(() => Promise.all(claimed.removed.map(entry => restorePending(ctx, entry))))
+      await settle.catch(() => {})
+    }
     const done = created.length
-      ? `已经建好的 ${created.length} 条：\n${created.map(item => `· ${describeLine(item, now)}（编号 ${item.id}）`).join('\n')}\n`
+      ? `已经建好的 ${created.length} 条：\n${created.map(item => `· ${describeLine(ctx, item, now)}（编号 ${item.id}）`).join('\n')}\n`
       : ''
     throw new HttpError(e?.status ?? 500, e?.code ?? 'schedule_create_failed',
       `${done}从「${normalized[index]?.title ?? '下一条'}」开始没建成：${e?.message ?? e}。已经建好的不会重复，没建成的可以重新确认后再建`)
   }
 
-  // 日程已经写成功了，待确认状态清不掉（比如数据目录临时不可用）不该反过来报「没建成」。
-  await clearPending(ctx, token).catch(() => {})
+  // 日程已经写成功了，记录编号失败（比如数据目录临时不可用）不该反过来报「没建成」。
+  if (claimed?.claimed) await finishConfirm(ctx, vault, token, created.map(item => item.id)).catch(() => {})
   const reminderErrors = created.filter(item => item.reminderError)
   const reminderCount = created.reduce((total, item) => total + (item.reminders?.length ?? 0), 0)
   const reminderLines = []
@@ -424,7 +564,7 @@ export async function createScheduleItems(ctx, { items, confirmToken } = {}) {
       : null,
     text: [
       `已建好 ${created.length} 条日程：`,
-      ...created.map(item => `· ${describeLine(item, now)}（编号 ${item.id}）`),
+      ...created.map(item => `· ${describeLine(ctx, item, now)}（编号 ${item.id}）`),
       ...(reminderLines.length ? ['', ...reminderLines] : []),
     ].join('\n'),
   }
@@ -436,14 +576,14 @@ export async function listScheduleItems(ctx, { group = 'all' } = {}) {
   if (!GROUPS.includes(wanted)) {
     throw new HttpError(400, 'group_invalid', `group 只能是 ${GROUPS.join(' / ')}`)
   }
-  // 和首页同一个入口：先推进已结束的重复事件，已结束的事件只出现在 done 里（#60）。
-  const view = await loadFreshSchedule(ctx)
+  // 查询不能触发重复事项写回或创建邮件提醒。
+  const view = await loadSchedule(ctx)
   const now = ctx.now()
   if (!view.exists) {
     return { exists: false, items: [], done: [], text: `还没有日程（${SCHEDULE_PATH}），可以在对话里说「明天下午三点面试」让我建一条。` }
   }
 
-  const renderItem = item => `· ${describeLine(item, now)}（编号 ${item.id}）`
+  const renderItem = item => `· ${describeLine(ctx, item, now)}（编号 ${item.id}）`
 
   if (wanted === 'done') {
     const done = view.done
@@ -466,6 +606,9 @@ export async function listScheduleItems(ctx, { group = 'all' } = {}) {
     if (!entry.items.length) continue
     blocks.push(`${GROUP_LABELS[entry.key] ?? entry.key}（${entry.items.length} 条）：`)
     for (const item of entry.items) blocks.push(renderItem(item))
+  }
+  if (wanted === 'all' && view.pendingRecurrences.length) {
+    blocks.push('已结束的重复事项待推进：' + view.pendingRecurrences.map(item => item.title).join('、'))
   }
   if (!blocks.length) {
     return { exists: true, items, done: [], text: wanted === 'all' ? '没有未完成的日程。' : `「${GROUP_LABELS[wanted] ?? wanted}」里没有日程。` }
@@ -491,8 +634,8 @@ export async function updateScheduleItem(ctx, { id, changes, confirmToken } = {}
       confirmToken: token,
       text: [
         `要修改编号 ${id} 的日程：`,
-        `原来是：· ${describeLine(current, now)}`,
-        `改成：· ${describeLine(next, now)}`,
+        `原来是：· ${describeLine(ctx, current, now)}`,
+        `改成：· ${describeLine(ctx, next, now)}`,
         '',
         `还没改。请把上面的改动原样复述给用户（日期 + 星期 + 时刻都要说清楚）并问「确认吗？」；用户确认后，用同样的 id、changes 和 confirmToken: "${token}" 再调用一次才会真正写文件。用户要改就改完重新调用（不带 confirmToken）。`,
       ].join('\n'),
@@ -514,7 +657,7 @@ export async function updateScheduleItem(ctx, { id, changes, confirmToken } = {}
     item: result.item,
     merged: result.merged,
     reminderError: result.reminderError ?? null,
-    text: `已把编号 ${id} 的日程改成：\n· ${describeLine(result.item, now)}${reminderNote}`,
+    text: `已把编号 ${id} 的日程改成：\n· ${describeLine(ctx, result.item, now)}${reminderNote}`,
   }
 }
 
@@ -537,8 +680,8 @@ export async function completeScheduleItem(ctx, { id, done = true, confirmToken 
       generated: null,
       merged: false,
       text: done
-        ? `编号 ${id} 的日程已经是完成了，不用再完成：\n· ${describeLine(current, now)}（编号 ${id}）`
-        : `编号 ${id} 的日程还没有完成，不用取消：\n· ${describeLine(current, now)}（编号 ${id}）`,
+        ? `编号 ${id} 的日程已经是完成了，不用再完成：\n· ${describeLine(ctx, current, now)}（编号 ${id}）`
+        : `编号 ${id} 的日程还没有完成，不用取消：\n· ${describeLine(ctx, current, now)}（编号 ${id}）`,
     }
   }
   const token = fingerprint('complete', { id, done })
@@ -549,7 +692,7 @@ export async function completeScheduleItem(ctx, { id, done = true, confirmToken 
       confirmToken: token,
       text: [
         `要把这条日程${action}：`,
-        `· ${describeLine(current, now)}（编号 ${id}）`,
+        `· ${describeLine(ctx, current, now)}（编号 ${id}）`,
         '',
         `还没改。请把上面这条原样复述给用户并问「确认吗？」；用户确认后，用同样的 id、done 和 confirmToken: "${token}" 再调用一次才会真正写文件。`,
       ].join('\n'),
@@ -577,8 +720,8 @@ export async function completeScheduleItem(ctx, { id, done = true, confirmToken 
     generated,
     text: [
       done
-        ? `已完成：\n· ${describeLine(result.item, now)}（编号 ${id}）`
-        : `已改回未完成：\n· ${describeLine(result.item, now)}（编号 ${id}）`,
+        ? `已完成：\n· ${describeLine(ctx, result.item, now)}（编号 ${id}）`
+        : `已改回未完成：\n· ${describeLine(ctx, result.item, now)}（编号 ${id}）`,
       ...(extra.length ? ['', ...extra] : []),
     ].join('\n'),
   }
@@ -597,7 +740,7 @@ export async function deleteScheduleItem(ctx, { id, confirmToken } = {}) {
   const now = ctx.now()
   const current = await findParsedItem(ctx, id, '删除')
   const token = fingerprint('delete', { id })
-  const line = `· ${describeLine(current, now)}（编号 ${id}）`
+  const line = `· ${describeLine(ctx, current, now)}（编号 ${id}）`
 
   if (!confirmToken) {
     return {
@@ -718,9 +861,13 @@ export function scheduleToolDefinitions(ctx) {
         '在 日程.md 里建日程（一次可以建多条）。用户说「记到日程」「加个日程」，或贴来面试 / 会议邮件时调用。',
         '面试邮件由你解析：一轮面试一条，把时间换算成 YYYY-MM-DD 和 HH:mm，地点、会议号写进 title，类别放 tags（如「面试」），来源默认「对话」。',
         '用户说「拆一下步骤」时用 items[].subtasks 把一件事拆成几步，每步可以有 duration 和 scheduled；没提日期就只写预估时长（进「没排期」）。',
-        '有具体时刻的事项默认同时建邮件提醒（前一天 21:30 + 开始前 1 小时）：用户说「提前 30 分钟」时把 remind 写成 30m，说「不提醒」写成 off。',
+        ctx.capabilities?.reminder === false
+          ? '发信服务已停用，日程只保存到本地，不创建邮件提醒。'
+          : '有具体时刻的事项默认同时建邮件提醒（前一天 21:30 + 开始前 1 小时）：用户说「提前 30 分钟」时把 remind 写成 30m，说「不提醒」写成 off。',
         '必须分两步：第一次不带 confirmToken，只返回复述（具体日期 + 星期 + 时刻 + 提醒）和确认码，不会写文件；把复述原样给用户确认，用户说对之后再带 confirmToken 调用才真正写。',
         '不要在用户确认前带 confirmToken。',
+        '用户要改内容时，改完不带 confirmToken 重新调用，并用 replacesConfirmToken 带上一次的确认码，首页卡片上的旧版本会被替换。',
+        '结果里 alreadyCreated 为 true 表示用户已经在首页卡片上加入过这批日程，告诉用户已经在日程里了，不要再建。',
       ].join(''),
       parameters: {
         items: {
@@ -734,6 +881,7 @@ export function scheduleToolDefinitions(ctx) {
           },
         },
         confirmToken: { type: 'string', description: '上一次调用返回的确认码。只有用户已经确认了复述内容才带上' },
+        replacesConfirmToken: { type: 'string', description: '用户改了内容、你重新复述时，带上被替换那次复述的确认码；第一次复述不填' },
       },
       output: { schema: { type: 'json' }, render: renderText },
       presentCall: present('建日程'),
@@ -763,7 +911,9 @@ export function scheduleToolDefinitions(ctx) {
       name: 'beer_schedule_update',
       description: [
         '修改 日程.md 里的一条日程，用 beer_schedule_list 拿到的编号。',
-        '改时间 / 标题 / 提醒偏好时会同步云端邮件提醒（旧提醒取消、按新时间重建）；提醒服务连不上时日程照常改，结果里会说明「提醒没改成」。',
+        ctx.capabilities?.reminder === false
+          ? '发信服务已停用，只在本地修改日程。之前创建的提醒仍可能发出。'
+          : '改时间 / 标题 / 提醒偏好时会同步云端邮件提醒（旧提醒取消、按新时间重建）；发信服务连不上时日程照常改，结果里会说明「提醒没改成」。',
         '必须分两步：第一次不带 confirmToken，只返回「原来是 / 改成」的复述和确认码，不会写文件；用户确认后再带同一个 confirmToken 调用才真正改。',
         'changes 里只放要改的字段；把时间改成具体日期 + 星期 + 时刻让用户确认。',
         '用户说「把这件事拆成几步」时，用 changes.subtasks 给出完整的新步骤列表（会整体替换原来的子步骤）；只加一步也可以用这个字段列出全部步骤。',

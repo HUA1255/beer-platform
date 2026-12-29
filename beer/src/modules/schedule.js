@@ -47,7 +47,7 @@
 // - 有具体时刻的事项是「event」：不算逾期、不需要勾选。过了结束时间（past / ended，#60）就离开
 //   「今天」等分组，不计入任何未完成数字，和已完成的事项一起出现在 done 里（按结束时间倒序）；
 //   普通事件不写回 日程.md（Obsidian 里仍是 - [ ]），每次读取按时间实时判断。
-// - 重复事件（🔁）结束后由 rollOverEndedRecurring 自动写回：旧的标完成（✅ 写事件当天），
+// - 重复事件（🔁）仅在接管本库后由 rollOverEndedRecurring 自动写回：旧的标完成（✅ 写事件当天），
 //   紧跟其后写入下一条；错过多次只补一条，直接跳到还没结束的最近一次；新一条沿用 remind 偏好并建提醒。
 // - 状态、分组、逾期和「还有 N 分钟」都按本机时区算。
 import { createHash, randomBytes } from 'node:crypto'
@@ -147,7 +147,7 @@ export function register(router, ctx) {
 
 /** 首页只需要数字，不解析全部记录时也走这里，保证两处口径一致。 */
 export async function scheduleSummary(ctx) {
-  const file = await loadFreshSchedule(ctx)
+  const file = await loadSchedule(ctx)
   return {
     path: SCHEDULE_PATH,
     exists: file.exists,
@@ -156,7 +156,7 @@ export async function scheduleSummary(ctx) {
 }
 
 async function readScheduleView(ctx, monthQuery) {
-  const file = await loadFreshSchedule(ctx)
+  const file = await loadSchedule(ctx)
   const month = calendarMonthTarget(monthQuery, file.today)
   return {
     path: SCHEDULE_PATH,
@@ -169,23 +169,10 @@ async function readScheduleView(ctx, monthQuery) {
     items: file.items,
     done: file.done,
     groups: file.groups,
+    pendingRecurrences: file.pendingRecurrences,
     // 已结束的事件不在 items 里，但月历照常在它那天画橘点（月历是日期索引，不是待办清单）。
     calendar: calendarMonth([...file.items, ...file.ended], month.year, month.month, file.today),
   }
-}
-
-/**
- * 读日程前先把已结束的重复事件推进到下一次（#60），再按最新文件出视图。
- * 首页、GET /schedule 和 AI「查日程」都走这里，保证三处口径一致。
- * 推进失败（文件正被反复修改、磁盘错误）不影响读取：这次照常按时间判断，下次读取再试。
- */
-export async function loadFreshSchedule(ctx) {
-  try {
-    await rollOverEndedRecurring(ctx)
-  } catch (e) {
-    console.error(`重复日程没能推进到下一次：${e?.message ?? e}`)
-  }
-  return loadSchedule(ctx)
 }
 
 /**
@@ -199,7 +186,7 @@ export async function loadSchedule(ctx, now = ctx.now()) {
   } catch (e) {
     if (e?.code === 'not_found') {
       const empty = parseSchedule('')
-      const view = buildView(empty, now)
+      const view = buildView(empty, now, ctx.capabilities.reminder)
       return { path: SCHEDULE_PATH, exists: false, content: null, version: null, modifiedAt: null, ...view }
     }
     throw e
@@ -211,14 +198,14 @@ export async function loadSchedule(ctx, now = ctx.now()) {
     content: note.content,
     version: note.version,
     modifiedAt: note.modifiedAt,
-    ...buildView(parsed, now),
+    ...buildView(parsed, now, ctx.capabilities.reminder),
   }
 }
 
-function buildView(parsed, now) {
+function buildView(parsed, now, mail) {
   const today = localDate(now)
   const weekEnd = localDate(sundayOf(now))
-  const clock = { now, today, weekEnd }
+  const clock = { now, today, weekEnd, mail }
   const active = []
   const entries = []
   const done = []
@@ -274,7 +261,8 @@ function buildView(parsed, now) {
     dueThisWeek: entries.filter(item => item.due && item.due > today && item.due <= weekEnd).length,
     unscheduled: unscheduled.count,
   }
-  return { today, weekEnd, summary, items: active, entries, ended, done: done.slice(0, DONE_LIMIT), groups }
+  const pendingRecurrences = endedRecurring(parsed, now).map(({ id, title }) => ({ id, title }))
+  return { today, weekEnd, summary, items: active, entries, ended, pendingRecurrences, done: done.slice(0, DONE_LIMIT), groups }
 }
 
 /** 收集排了计划日 / 截止日的未完成子步骤（含更深层的子步骤），放进分组列表；已结束的事件步骤另放。 */
@@ -862,7 +850,7 @@ function needsBeerQuote(value) {
 
 // ---- 描述记录（接口 / 首页用） ----
 
-function describeItem(item, { now, today, weekEnd }, context = null) {
+function describeItem(item, { now, today, weekEnd, mail }, context = null) {
   const event = Boolean(item.time)
   const { start, end } = eventTimes(item)
   const past = event && end != null && end.getTime() < now.getTime()
@@ -874,7 +862,7 @@ function describeItem(item, { now, today, weekEnd }, context = null) {
     ? Math.ceil((start.getTime() - now.getTime()) / 60000)
     : null
   const when = whenOf(item, { today, weekEnd, overdue, event })
-  const reminder = describeReminder(item, now)
+  const reminder = mail ? describeReminder(item, now) : { label: null, error: null }
   // 同时有计划日和截止日时，左边写「计划今天」，截止日另外给一个标签；
   // 截止日过了照常算逾期（overdue 仍然按 due 算）。
   const deadline = item.scheduled && item.due
@@ -920,7 +908,7 @@ function describeItem(item, { now, today, weekEnd }, context = null) {
     deadline,
     subtaskCount: item.subtasks.length,
     subtaskDone: item.subtasks.filter(child => child.done).length,
-    subtasks: item.subtasks.map((child, index) => describeItem(child, { now, today, weekEnd }, {
+    subtasks: item.subtasks.map((child, index) => describeItem(child, { now, today, weekEnd, mail }, {
       parent: item,
       index,
       count: item.subtasks.length,
@@ -1216,7 +1204,7 @@ async function deleteSubtask(ctx, id, baseVersion) {
  *   提醒没建成只记日志，面板上那条照常显示「提醒没建成」（和新建日程一致）。
  * 没有要推进的事件时不写文件。返回推进了哪些：[{ id, title, next: { id, due, scheduled } }]。
  */
-export async function rollOverEndedRecurring(ctx) {
+export async function rollOverEndedRecurring(ctx, current = () => true) {
   const now = ctx.now()
   const peek = await loadRawSchedule(ctx)
   if (!peek.exists || !endedRecurring(peek.parsed, now).length) return []
@@ -1225,7 +1213,7 @@ export async function rollOverEndedRecurring(ctx) {
   try {
     await mergeIntoLatest(ctx, null, (file) => {
       const targets = endedRecurring(file.parsed, now)
-      if (!targets.length) throw NOTHING_TO_ROLL
+      if (!current() || !targets.length) throw NOTHING_TO_ROLL
       const used = usedIds(file.parsed)
       const lines = [...file.parsed.lines]
       generated = []
@@ -1251,8 +1239,9 @@ export async function rollOverEndedRecurring(ctx) {
   }
 
   for (const entry of generated) {
+    if (!current()) break
     const next = entry.next
-    if (!next?.time || !next.remind || next.remind === 'off') continue
+    if (!ctx.capabilities.reminder || !next?.time || !next.remind || next.remind === 'off') continue
     const sync = await createItemReminders(ctx, next)
     if (sync.error) console.error(`重复日程「${next.title}」的下一次${sync.error}`)
     if (!sync.ids.length) continue
@@ -1383,6 +1372,7 @@ export async function deleteItem(ctx, id, baseVersion, { requireVersion = true }
   }, { action: '删除' })
   const { reminderIds = [], ...saved } = result
   if (!reminderIds.length) return { ...saved, reminderError: null }
+  if (!ctx.capabilities.reminder) return { ...saved, reminderError: '邮件连接已停用，原邮件提醒仍可能发出' }
   const cancelled = await cancelItemReminders(ctx, reminderIds)
   return { ...saved, remindersCancelled: cancelled.cancelled.length, reminderError: cancelled.error }
 }
@@ -1443,7 +1433,7 @@ async function appendItem(ctx, item) {
 
 /** 建日程后建云端提醒，并把返回的编号按行合并写回这条日程。 */
 async function syncCreatedReminders(ctx, saved, item) {
-  if (!item.time || !item.remind || item.remind === 'off') return { ...saved, reminderError: null }
+  if (!ctx.capabilities.reminder || !item.time || !item.remind || item.remind === 'off') return { ...saved, reminderError: null }
   const sync = await createItemReminders(ctx, { ...item, id: saved.item.id })
   if (!sync.ids.length) return { ...saved, reminders: sync.created, reminderError: sync.error ?? null }
   try {
@@ -1563,6 +1553,9 @@ export async function updateItem(ctx, id, changes) {
 
   const { reminderIds = [], ...saved } = result
   if (!reminderChanged) return { ...saved, reminderError: null }
+  if (!ctx.capabilities.reminder) return {
+    ...saved, reminderError: reminderIds.length ? '邮件连接已停用，旧提醒未更改，编号已保留' : null,
+  }
   const sync = await updateItemReminders(ctx, saved.item, reminderIds)
   // updateItemReminders 在旧提醒没删干净时不会 POST 新提醒。这时文件里的旧编号
   // 保持原样（上面写入时没有清掉），用户下次修改会再次尝试取消。
@@ -1651,7 +1644,8 @@ export function normalizeNewItem(ctx, body) {
   }
   const duration = optionalDuration(body.duration)
   // 有具体时刻的事默认带提醒（#44：前一天 21:30 + 开始前 1 小时）；没写偏好时也不强制。
-  const remind = normalizeRemind(body.remind, { hasTime: Boolean(time) }) ?? (time ? 'default' : null)
+  const preference = normalizeRemind(body.remind, { hasTime: Boolean(time) })
+  const remind = time && !ctx.capabilities.reminder ? 'off' : preference ?? (time ? 'default' : null)
   const reminderIds = normalizeReminderIds(body.reminderIds ?? body.reminderId)
 
   const tags = normalizeTags(body.tags)
@@ -2115,7 +2109,7 @@ function missingTarget(versionUnchanged, action) {
 
 function viewClock(ctx) {
   const now = ctx.now()
-  return { now, today: localDate(now), weekEnd: localDate(sundayOf(now)) }
+  return { now, today: localDate(now), weekEnd: localDate(sundayOf(now)), mail: ctx.capabilities.reminder }
 }
 
 function randomId() {

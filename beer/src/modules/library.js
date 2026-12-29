@@ -13,7 +13,7 @@
 // 该路径之后保存成功时删掉这条记录；首页读最近几条展示。
 // 回收站、搜索、文章、素材、录音等模块直接 import locate / listFolder / readNote / saveNote / createNote / writeNote / createEntry / parseFrontmatter，不要绕开这里自己拼路径。
 // 新建条目（一个文件夹 + 几个文件）用 createEntry，它负责名称安全化和重名避让。
-import { readFile, writeFile, rename, rm, stat, realpath, readdir, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, rename, link, mkdtemp, lstat, rm, stat, realpath, readdir, mkdir } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { join, dirname, basename, isAbsolute, sep, extname } from 'node:path'
 import { HttpError, reply } from '../http/router.js'
@@ -268,6 +268,34 @@ export async function createNote(ctx, path, content) {
   return { path, version: versionOf(bytes), modifiedAt: info.mtime.toISOString() }
 }
 
+// 录音和链接素材先在同一父目录写齐，发布时一次改名。
+export async function publishEntry(ctx, folder, name, files) {
+  const parent = await locate(ctx, folder)
+  await mkdir(parent, { recursive: true })
+  const stage = await mkdtemp(join(parent, '.import-'))
+  const base = safeEntryName(name)
+  try {
+    for (const [file, content] of Object.entries(files)) {
+      if (!isPlainFileName(file)) throw new Error('素材文件名不合法')
+      await writeFile(join(stage, file), content, { flag: 'wx' })
+    }
+    for (let i = 1; ; i++) {
+      const target = i === 1 ? base : base + '-' + i
+      const path = join(parent, target)
+      try { await lstat(path); continue } catch (e) { if (e.code !== 'ENOENT') throw e }
+      try {
+        ctx.checkActive()
+        await rename(stage, path)
+        return { path: folder + '/' + target }
+      } catch (e) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes(e.code)) throw e
+      }
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true })
+  }
+}
+
 /**
  * 保存 Markdown。baseVersion 是读取时拿到的版本标记；文件此刻的版本对不上（被别处改过或删掉）时
  * 不写入，返回 { conflict: true, current: { version, modifiedAt } | null }。
@@ -328,6 +356,24 @@ async function writeNewNote(file, path, content) {
   }
   const info = await stat(file)
   return { path, version: versionOf(bytes), modifiedAt: info.mtime.toISOString() }
+}
+
+// 补回旧条目缺少的图片。完整写出后才创建目标名，期间其他人补上了也不覆盖。
+export async function restoreMissingFile(ctx, folder, name, bytes) {
+  if (!isPlainFileName(name)) throw new Error('图片名不合法')
+  const path = await locate(ctx, folder + '/' + name)
+  const temp = join(dirname(path), '.repair-' + randomBytes(12).toString('hex'))
+  try {
+    await writeFile(temp, bytes, { flag: 'wx' })
+    ctx.checkActive()
+    await link(temp, path)
+    return (await readFile(path)).equals(bytes)
+  } catch (e) {
+    if (e.code === 'EEXIST') return false
+    throw e
+  } finally {
+    await rm(temp, { force: true })
+  }
 }
 
 /**
@@ -432,7 +478,7 @@ async function realpathOfExisting(target) {
  * 只用于读素材属性，不追求完整 YAML；认不出的行忽略，正文原样返回。
  * 没有开头属性、或者 `---` 没闭合时，整篇都当正文（属性为空）。
  */
-export function parseFrontmatter(text) {
+export function parseFrontmatter(text, { onAttribute } = {}) {
   const source = String(text ?? '')
   const lines = source.split('\n')
   if (lines[0]?.replace(/\r$/, '').trim() !== '---') return { attributes: {}, body: source }
@@ -458,6 +504,7 @@ export function parseFrontmatter(text) {
     if (!pair) { lastKey = null; continue }
     lastKey = pair[1].trim()
     attributes[lastKey] = parseAttributeValue(pair[2].trim())
+    onAttribute?.(lastKey, attributes[lastKey])
   }
   return { attributes, body: lines.slice(end + 1).join('\n') }
 }

@@ -1,19 +1,17 @@
-// Beer 业务面板（customFrame 整页布局 + 紧凑顶栏）。手写单文件，不需要构建；
+// Beer 业务面板（官方 DSH 主面板 + 紧凑顶栏）。手写单文件，不需要构建；
 // 只 require 宿主共享的 react。布局以 docs/layouts/v3.html 为准。
-window.__ModuleLoader__.load({
-  id: 'beer-workbench',
-  factory: require => {
-    const React = require('react')
+;(() => {
+  // 每次选库创建一个独立的组件树。旧窗口和未完成的请求始终保留原资料库标识。
+  function createBusinessPanel(React, hostCtx) {
     const h = React.createElement
     const { useState, useEffect, useRef, useCallback } = React
     const API = '/api/beer'
-    let hostCtx = null
 
     const CSS = `
 .beer{--bg:#f3efe8;--paper:#fbf8f3;--line:#e6dfd4;--ink:#2b2621;--ink2:#6f665c;--ink3:#a39a8f;--accent:#d9694a;--accent-soft:#fbe7df;--accent-ink:#b4482b;--bad:#c0463b;--bad-soft:#f8e1de;--warn:#b7791f;
   position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",sans-serif;overflow:hidden}
 .beer *{box-sizing:border-box}
-.beer-top{position:sticky;top:0;z-index:3;display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--paper);min-width:0;flex-wrap:wrap}
+.beer-top{position:sticky;top:0;z-index:3;display:flex;gap:8px;align-items:center;padding:8px 14px;padding-inline-start:max(14px,var(--dsh-frame-leading-clearance,0px));border-bottom:1px solid var(--line);background:var(--paper);min-width:0;flex-wrap:wrap}
 .beer-ttl{font-weight:700;font-size:15px;white-space:nowrap}
 .beer-search{flex:0 1 260px;min-width:120px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:4px 10px;color:var(--ink);font:inherit;font-size:13px}
 .beer-search::placeholder{color:var(--ink3)}
@@ -228,6 +226,8 @@ window.__ModuleLoader__.load({
 .beer-mat-pills .beer-pill{flex:none}
 .beer-tags{display:flex;flex-wrap:wrap;gap:4px}
 .beer-sum{font-size:12px;color:var(--ink2);overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.beer-capture input,.beer-capture textarea{font:inherit;color:var(--ink);min-width:0;width:100%;border:1px solid var(--line);border-radius:7px;background:var(--paper);padding:6px 8px}
+.beer-capture textarea{min-height:120px;resize:vertical}
 .beer-tagbar{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .beer-tagchip{display:inline-flex;gap:2px;align-items:center;font-size:12px;border-radius:999px;background:var(--bg);color:var(--ink2);padding:1px 4px 1px 9px}
 .beer-tagchip button{border:none;background:none;color:var(--ink3);cursor:pointer;font:inherit;padding:0 4px;line-height:1.2}
@@ -246,11 +246,17 @@ window.__ModuleLoader__.load({
 .beer-topic-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px}
 .beer-topic-hd .beer-muted{flex:1 1 200px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .beer-topic-sec{font-size:12px;color:var(--ink3);padding:0 2px}
-.beer-angle{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
-.beer-angle h3{font-size:14px;margin:0;overflow-wrap:anywhere}
-.beer-angle .why{font-size:13px;color:var(--ink2);overflow-wrap:anywhere}
-.beer-angle .refs{display:flex;flex-wrap:wrap;gap:4px}
-.beer-angle .acts{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.beer-unk{display:flex;flex-direction:column;gap:12px;min-height:100%;min-width:0}
+.beer-unk-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px}
+.beer-unk-hd input{flex:1 1 220px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;color:var(--ink);background:#fff}
+.beer-unk-body{display:flex;gap:12px;min-width:0;align-items:flex-start}
+.beer-unk-body.narrow{flex-direction:column}
+.beer-unk-main{flex:1 1 auto;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:4px 16px 12px}
+.beer-unk-side{flex:0 0 220px;min-width:0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:6px}
+.beer-unk-body.narrow .beer-unk-side{flex:none;width:100%}
+.beer-unk-side .beer-art.on{background:var(--bg);border-color:var(--line)}
+.beer-unk-status{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 12px}
+.beer-unk-status .beer-err{margin:0;flex:1 1 240px}
 .beer-topic-list{display:flex;flex-direction:column;gap:2px;border:1px solid var(--line);border-radius:12px;background:#fff;padding:6px}
 .beer-topic-brief{border:1px solid var(--line);border-radius:12px;background:#fff;padding:0 12px 8px;max-height:420px;overflow:auto}
 .beer-topic-brief summary{cursor:pointer;padding:9px 0;font-weight:600}
@@ -479,11 +485,17 @@ window.__ModuleLoader__.load({
 .beer-wait-act{flex:none;align-self:center}
 `
 
+    let scope
+    const scopedHeaders = () => scope ? { 'x-beer-vault': scope } : {}
+
     async function api(method, path, body) {
       const res = await fetch(API + path, {
         method,
         credentials: 'same-origin',
-        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        headers: {
+          ...(path === '/vault' ? {} : scopedHeaders()),
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
       })
       const data = await res.json().catch(() => ({}))
@@ -497,43 +509,11 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    async function pickDirectory() {
-      const preload = globalThis.__DSH_DIRECTORY_PICKER__
-      let picked
-      if (preload && typeof preload.pick === 'function') picked = await preload.pick()
-      else {
-        let ws
-        try { ws = hostCtx?.get?.('uiWorkspace') } catch {}
-        if (!ws || typeof ws.pickDirectory !== 'function') throw new Error('宿主没有提供目录选择器')
-        picked = await ws.pickDirectory()
-      }
-      if (!picked) return null
-      if (typeof picked === 'string') return picked
-      if (picked.canceled || picked.cancelled) return null
-      return picked.path || (Array.isArray(picked.filePaths) ? picked.filePaths[0] : null) || null
-    }
-
-    /**
-     * 宿主按「调用方插件」认工作台：ensureSession / ownsSession / isActive 只能通过本插件 ctx 上的
-     * desktopWorkbenches 调。组件 props 里的 service 是宿主自己的实例，用它调会报
-     * 「Workbench registration requires a client package entry name」。拿不到时才退回 props 的。
-     */
-    function workbenchService(fallback) {
-      try { return hostCtx?.desktopWorkbenches ?? fallback } catch { return fallback }
-    }
-
-    function currentSessionId(service) {
-      try {
-        const cur = service?.currentSession?.()
-        return typeof cur === 'string' ? cur : cur?.id ?? cur?.sessionId ?? null
-      } catch { return null }
-    }
-
     // ---- 搜索结果的共用小函数（标签、时间、把内容放进对话草稿 / 剪贴板） ----
 
     const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
     const SEARCH_KEY = IS_MAC ? '⌘K' : 'Ctrl+K'
-    const KIND_LABELS = { article: '文章', material: '素材', transcript: '文字稿', brief: '选题简报', rule: '规则', note: '笔记' }
+    const KIND_LABELS = { article: '文章', material: '素材', transcript: '文字稿', brief: '选题简报', unknown: '未知之境', rule: '规则', note: '笔记' }
     const MATCHED_LABELS = { title: '命中标题', body: '命中正文', tags: '命中标签', status: '命中状态', type: '命中类型' }
 
     /** 一条搜索结果的引用文字：路径 + 文字稿时间点 + 命中片段。 */
@@ -574,12 +554,11 @@ window.__ModuleLoader__.load({
     }
 
     /** 宿主导出的对话输入框；没有可用会话或宿主没开放时返回 null。 */
-    function conversationInputOf(service, sessionId) {
+    function conversationInputOf(sessionId) {
       try {
         const sessions = hostCtx?.sessions ?? (typeof hostCtx?.get === 'function' ? hostCtx.get('sessions') : null)
-        const id = sessionId || currentSessionId(service)
-        if (!sessions || !id || typeof sessions.scope !== 'function') return null
-        const scoped = sessions.scope(id)
+        if (!sessions || !sessionId || typeof sessions.scope !== 'function') return null
+        const scoped = sessions.scope(sessionId)
         const conversation = scoped?.get?.('conversation')
         const input = conversation?.input?.for?.(scoped)
         return typeof input?.setDraft === 'function' ? input : null
@@ -592,19 +571,43 @@ window.__ModuleLoader__.load({
       input.setDraft(draft.trim() ? `${draft}\n\n${text}` : text)
     }
 
-    /** 当前显示的会话编号，以及它是否属于本工作台；没有本工作台的会话时 id 为 null。 */
-    function useOwnedSession(service) {
-      const read = () => {
-        const id = currentSessionId(service)
-        try { return id && service?.ownsSession?.(id) ? id : null } catch { return null }
-      }
-      const [ownedId, setOwnedId] = useState(read)
+    // 只认当前资料库、同一个工作区、未归档且工作目录仍相符的会话。
+    // 订阅工作区与会话列表，用户在 DSH 改目录、归档或删除时随即解除绑定。
+    function subscribeOwnership(listener) {
+      const offSessions = hostCtx.sessions.list.subscribe(listener)
+      const offWorkspaces = hostCtx.workspaces.list.subscribe(listener)
+      return () => { offSessions(); offWorkspaces() }
+    }
+
+    function ownedSession({ workspaceId, sessionId, workspacePath } = {}) {
+      if (!workspaceId || !sessionId || !workspacePath) return null
+      const { workspaces, sessions } = hostCtx
+      const { items, archivedSessionIds } = workspaces.list.getSnapshot()
+      const ws = items.find(w => w.workspaceId === workspaceId)
+      if (ws?.path !== workspacePath || !ws.sessionIds.includes(sessionId) || archivedSessionIds.includes(sessionId)) return null
+      const env = workspaces.environments.getSnapshot().find(e => e.environmentId === ws.defaultEnvironmentId)
+      if (env?.resources[0]?.path !== workspacePath || sessions.list.getSnapshot().byId[sessionId]?.cwd !== workspacePath) return null
+      return sessionId
+    }
+
+    function useBeerSession(panel, setError) {
+      const id = React.useSyncExternalStore(subscribeOwnership, () => ownedSession(panel ?? undefined))
+      const [session, setSession] = useState(null)
+      // Desktop 可以在还没有会话清单时切到主面板，重开需主动请求一次清单。
       useEffect(() => {
-        setOwnedId(read())
-        const off = service?.subscribe?.(() => setOwnedId(read()))
-        return typeof off === 'function' ? off : undefined
-      }, [service])
-      return ownedId
+        if (!panel?.sessionId || hostCtx.sessions.list.getSnapshot().phase === 'ready') return
+        let active = true
+        hostCtx.sessions.refresh().catch(e => { if (active) setError(e.message) })
+        return () => { active = false }
+      }, [panel?.sessionId, setError])
+      useEffect(() => {
+        if (!id) return
+        const ref = hostCtx.sessions.retain(id, { source: 'beer', facets: { conversation: true } })
+        let active = true
+        ref.ready.then(() => { if (active) setSession(ref) }, e => { if (active) setError(e.message) })
+        return () => { active = false; ref.release(); setSession(null) }
+      }, [id, setError])
+      return session?.sessionId === id ? session : null
     }
 
     // 当前会话超过这个 token 数时，对话栏提示可以点「新对话」（11-08 定，issue #28）。
@@ -672,14 +675,20 @@ window.__ModuleLoader__.load({
       if (/^(https?:|data:image\/)/i.test(src)) return src
       const params = new URLSearchParams({ path: src })
       if (base) params.set('from', base)
+      if (scope) params.set('beerVault', scope)
       return `${API}/library/asset?${params}`
     }
 
+    const Connections = React.createContext({})
     function PreviewImage({ src, alt, width }) {
+      const { web } = React.useContext(Connections)
       const [failed, setFailed] = useState(false)
       useEffect(() => setFailed(false), [src])
+      if (!web && /^https?:/i.test(src)) {
+        return h('a', { href: src, className: 'beer-img-missing', target: '_blank', rel: 'noreferrer' }, alt || '查看外链图片')
+      }
       if (failed) return h('span', { className: 'beer-img-missing', title: src }, `图片没找到：${alt || src}`)
-      return h('img', { src, alt: alt || '', loading: 'lazy', style: width ? { width: `${width}px` } : undefined, onError: () => setFailed(true) })
+      return h('img', { src, referrerPolicy: 'no-referrer', alt: alt || '', loading: 'lazy', style: width ? { width: `${width}px` } : undefined, onError: () => setFailed(true) })
     }
 
     /** ![[文件.png|300]] → { target, width }；不是图片返回 null（当普通双链显示）。 */
@@ -693,7 +702,8 @@ window.__ModuleLoader__.load({
 
     function renderInline(text, keyBase, base) {
       const out = []
-      const re = /(`[^`]+`|!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\((?:https?:[^)\s]+)\)|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\*[^*\s][^*]*\*)/g
+      // <https://…> 是 Markdown 的自动链接：未知之境的参考文献（#92）就这样写，Obsidian 里也能点
+      const re = /(`[^`]+`|!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\((?:https?:[^)\s]+)\)|<https?:\/\/[^\s<>]+>|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\*[^*\s][^*]*\*)/g
       let last = 0
       let m
       let i = 0
@@ -715,6 +725,9 @@ window.__ModuleLoader__.load({
         } else if (tok.startsWith('[') && !tok.startsWith('[[')) {
           const m = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok)
           out.push(h('a', { key, href: m[2], target: '_blank', rel: 'noopener noreferrer' }, m[1]))
+        } else if (tok.startsWith('<')) {
+          const href = tok.slice(1, -1)
+          out.push(h('a', { key, href, target: '_blank', rel: 'noopener noreferrer' }, href))
         } else if (tok.startsWith('**')) out.push(h('strong', { key }, tok.slice(2, -2)))
         else if (tok.startsWith('[[')) out.push(h('span', { key, className: 'beer-wiki' }, tok.slice(2, -2).split('|').pop()))
         else out.push(h('em', { key }, tok.slice(1, -1)))
@@ -742,7 +755,7 @@ window.__ModuleLoader__.load({
       const params = new URLSearchParams({ from: notePath })
       if (file.name && !/^image\.\w+$/.test(file.name)) params.set('name', file.name) // 截图粘贴时浏览器给的 image.png 不要
       const res = await fetch(`${API}/library/attachment?${params}`, {
-        method: 'POST', credentials: 'same-origin', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file,
+        method: 'POST', credentials: 'same-origin', headers: { ...scopedHeaders(), 'content-type': file.type || 'application/octet-stream' }, body: file,
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error?.message || `图片没有保存成功（${res.status}）`)
@@ -750,6 +763,7 @@ window.__ModuleLoader__.load({
     }
 
     function LiveEditor({ value, onChange, onSave, onError, base, ariaLabel }) {
+      const { web } = React.useContext(Connections)
       const hostRef = useRef(null)
       const editorRef = useRef(null)
       const [failed, setFailed] = useState(false)
@@ -765,7 +779,7 @@ window.__ModuleLoader__.load({
             parent: hostRef.current,
             doc: value,
             ariaLabel,
-            imageUrl: src => imageSrc(src, base),
+            imageUrl: src => !web && /^https?:/i.test(src.trim()) ? 'data:,' : imageSrc(src, base),
             uploadImage: base ? file => uploadAttachment(file, base) : undefined,
             onError: msg => callbacks.current.onError?.(msg),
             onChange: text => { emitted.current = text; callbacks.current.onChange?.(text) },
@@ -777,7 +791,7 @@ window.__ModuleLoader__.load({
           editorRef.current?.destroy()
           editorRef.current = null
         }
-      }, [base])
+      }, [base, web])
 
       // 外面换了内容（比如冲突后重新读）才同步进编辑器；自己打字引起的 value 变化不回写
       useEffect(() => {
@@ -1155,7 +1169,7 @@ window.__ModuleLoader__.load({
         className: 'beer-overlay', 'data-dsh-no-drag': '', onKeyDown,
         onClick: e => { if (e.target === e.currentTarget) onClose() },
       },
-      h('div', { className: 'beer-modal', role: 'dialog', 'aria-label': '搜索整个 Obsidian 库' },
+      h('div', { className: 'beer-modal', role: 'dialog', 'aria-label': '搜索资料库' },
         h('div', { className: 'beer-searchhd' },
           h('span', { className: 'beer-muted' }, '⌕'),
           h('input', {
@@ -1190,7 +1204,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'beer-hit-t' },
                 h('b', null, hit.title),
                 h('span', { className: 'beer-chip' }, KIND_LABELS[hit.kind] ?? '笔记'),
-                hit.playAt != null && h('button', {
+                onPlayFrom && hit.playAt != null && h('button', {
                   type: 'button',
                   className: 'beer-playchip',
                   title: `从文字稿 ${formatClock(hit.playAt)} 处开始播放`,
@@ -1395,13 +1409,14 @@ window.__ModuleLoader__.load({
     }
 
     // 把 prompt 追加到宿主对话草稿（用户自己发送）；拿不到会话或输入框时返回 false，由调用方退回剪贴板。
-    function insertIntoDraft(panel, service, prompt) {
-      const input = conversationInputOf(service, panel?.sessionId)
+    function insertIntoDraft(sessionId, prompt) {
+      const input = conversationInputOf(sessionId)
       if (!input) return false
       try { appendToDraft(input, prompt); return true } catch { return false }
     }
 
-    function ArticlesView({ service, panel, narrow, onError, openRequest }) {
+    function ArticlesView({ sessionId, narrow, onError, openRequest }) {
+      const { opencode } = React.useContext(Connections)
       const [filter, setFilter] = useState('')
       const [articles, setArticles] = useState(null)
       const [selectedPath, setSelectedPath] = useState(null)
@@ -1550,14 +1565,14 @@ window.__ModuleLoader__.load({
       const changeStatus = async status => {
         if (!doc || !article || busy || status === article.status) return
         if (!requireNotEditing()) return
-        const wantGenerate = status === '成稿' ? window.confirm('状态改为成稿。要现在生成平台版本吗？不生成也不影响主稿。') : false
+        const wantGenerate = opencode && status === '成稿' ? window.confirm('状态改为成稿。要现在生成平台版本吗？不生成也不影响主稿。') : false
         setBusy(true)
         try {
           const res = await api('POST', '/articles/status', { path: doc.path, status, baseVersion: doc.version })
           await refresh(doc.path)
           if (res.askGeneratePlatformVersions) {
             if (wantGenerate) await generateVersions(undefined, doc.path)
-            else setHint('状态已改成成稿；没有生成平台版本，之后可以在这里手动生成。')
+            else setHint('状态已改成成稿。')
           } else {
             setHint('')
           }
@@ -1645,7 +1660,7 @@ window.__ModuleLoader__.load({
         if (!doc) return
         try {
           const { prompt } = await api('GET', `/articles/assist?path=${encodeURIComponent(doc.path)}&kind=${kind}`)
-          if (insertIntoDraft(panel, service, prompt)) {
+          if (insertIntoDraft(sessionId, prompt)) {
             setAssistPrompt('')
             setHint('已把 prompt 放进右侧对话草稿（不会自动发送）。')
           } else {
@@ -1781,10 +1796,11 @@ window.__ModuleLoader__.load({
       const versionsArea = currentStatus === '成稿' && h('div', { className: 'beer-versions' },
         h('div', { className: 'beer-version-hd' },
           h('b', null, '平台版本'),
-          h('button', { className: 'beer-btn pri', disabled: versionsBusy, onClick: () => generateVersions() },
+          !opencode && h('span', { className: 'beer-muted' }, '在设置中连接 OpenCode Go 后可生成版本和归纳规则。'),
+          opencode && h('button', { className: 'beer-btn pri', disabled: versionsBusy, onClick: () => generateVersions() },
             versionsBusy ? '处理中…' : '生成平台版本'),
-          h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => generateVersions(['知乎']) }, '只生成知乎'),
-          h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => generateVersions(['小红书']) }, '只生成小红书')),
+          opencode && h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => generateVersions(['知乎']) }, '只生成知乎'),
+          opencode && h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => generateVersions(['小红书']) }, '只生成小红书')),
         versions === null
           ? h('div', { className: 'beer-muted' }, '加载中…')
           : versions.length === 0
@@ -1798,8 +1814,8 @@ window.__ModuleLoader__.load({
                   ? h('span', { className: 'beer-chip bad' }, '主稿已更新 · 你改过，不覆盖')
                   : h('span', { className: 'beer-chip' }, '正常'),
               h('button', { className: 'beer-btn ghost', onClick: () => previewVersion(version) }, '预览'),
-              h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => observeVersion(version), title: '在 Obsidian 里改过这一版后，把改动交给规则学习' }, '观察改稿'),
-              h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => regenerateVersion(version.platform) }, '重新生成'))),
+              opencode && h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => observeVersion(version), title: '在 Obsidian 里改过这一版后，把改动交给规则学习' }, '观察改稿'),
+              opencode && h('button', { className: 'beer-btn', disabled: versionsBusy, onClick: () => regenerateVersion(version.platform) }, '重新生成'))),
         (hardWarnings.length > 0 || hardCheckError) && h('div', { className: 'beer-rule-warns' },
           hardWarnings.length > 0 && h('b', null, '硬规则提醒'),
           hardWarnings.map((item, i) => h('div', { key: i },
@@ -1880,14 +1896,13 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'beer-lib' + (narrow ? ' narrow' : '') }, listPane, detail)
     }
 
-    // ---- 选题分页：当天简报、角度卡片（建选题 / 和 AI 讨论）、重新生成、状态为「选题」的文章 ----
-    // 简报由服务端每天第一次打开时生成；「重新生成」会覆盖当天文件。
-    function TopicsView({ service, panel, onError, onOpenArticles }) {
+    // ---- 选题分页：「＋ 新建选题」、多选素材放进选题、状态为「选题」的文章 ----
+    // 每天的选题简报和 AI 角度在 #92 停用（换成「未知之境」分页），旧简报文件不动，搜索仍能搜到。
+    function TopicsView({ onError, onOpenArticles }) {
       const [data, setData] = useState(null)
       const [busy, setBusy] = useState('')
       const [hint, setHint] = useState('')
       const [loadError, setLoadError] = useState('')
-      const [promptText, setPromptText] = useState('')
       const [matOpen, setMatOpen] = useState(false)
       const [materials, setMaterials] = useState(null)
       const [selectedMats, setSelectedMats] = useState([])
@@ -1897,9 +1912,9 @@ window.__ModuleLoader__.load({
       const [newTitle, setNewTitle] = useState('')
       const newTitleRef = useRef(null)
 
-      const load = useCallback(async assure => {
+      const load = useCallback(async () => {
         try {
-          setData(await api('GET', '/topics' + (assure ? '?ensure=1' : '')))
+          setData(await api('GET', '/topics'))
           setLoadError('')
           onError('')
         } catch (e) {
@@ -1907,59 +1922,7 @@ window.__ModuleLoader__.load({
           onError(e.message)
         }
       }, [onError])
-      useEffect(() => { load(true) }, [load])
-
-      const regenerate = async () => {
-        if (busy) return
-        if (!window.confirm('重新生成今天的选题简报？会覆盖当天这份文件。')) return
-        setBusy('brief')
-        setPromptText('')
-        try {
-          setData(await api('POST', '/topics/brief/regenerate'))
-          setHint('已重新生成今天的选题简报。')
-          onError('')
-        } catch (e) { onError(e.message) } finally { setBusy('') }
-      }
-
-      // 选中角度 → 新建状态为「选题」的文章，然后切到文章分页继续写。
-      // 模型给的素材引用可能对不上（比如填了笔记路径）：跳过这些，照样建，并在提示里列出。
-      const createTopic = async angle => {
-        if (busy) return
-        setBusy(angle.title)
-        try {
-          const created = await api('POST', '/topics/articles', {
-            title: angle.title, why: angle.why, materials: angle.materials, skipMissing: true,
-          })
-          const skipped = created.skipped ?? []
-          setHint(`已建出选题「${created.title}」，可以到文章分页继续写。`
-            + (skipped.length ? `跳过了 ${skipped.length} 条不是素材的引用：${skipped.join('、')}` : ''))
-          onError('')
-          await load(false)
-          // 有被跳过的引用时留在本页，让提示看得到；角度卡片上的「已建 · 打开」可以再跳过去。
-          if (onOpenArticles && !skipped.length) onOpenArticles(created.path)
-        } catch (e) { onError(e.message) } finally { setBusy('') }
-      }
-
-      // 和 AI 讨论：把带当天简报和角度的 prompt 放进右侧对话草稿，不自动发送。
-      const discuss = async angle => {
-        if (busy) return
-        setBusy(angle.title)
-        try {
-          const { prompt } = await api('GET',
-            `/topics/discuss?angle=${encodeURIComponent(angle.title)}&why=${encodeURIComponent(angle.why || '')}`)
-          if (insertIntoDraft(panel, service, prompt)) {
-            setPromptText('')
-            setHint('已把讨论 prompt 放进右侧对话草稿（不会自动发送）。')
-          } else {
-            const copied = await copyText(prompt)
-            setPromptText(prompt)
-            setHint(copied
-              ? '没有可用的对话会话，prompt 已复制到剪贴板，粘贴到对话里即可。'
-              : '没有可用的对话会话，剪贴板也不可用，请手动复制下面的 prompt。')
-          }
-          onError('')
-        } catch (e) { onError(e.message) } finally { setBusy('') }
-      }
+      useEffect(() => { load() }, [load])
 
       // 每次打开都重新拉素材列表，素材分页里刚加的条目也能勾选。
       const openMatPanel = async () => {
@@ -1993,7 +1956,7 @@ window.__ModuleLoader__.load({
           setSelectedMats([])
           setTopicPath(created.path)
           onError('')
-          await load(false)
+          await load()
         } catch (e) { setMatMsg(e.message) } finally { setBusy('') }
       }
 
@@ -2017,36 +1980,10 @@ window.__ModuleLoader__.load({
         return loadError
           ? h('div', { className: 'beer-card' },
             h('div', { className: 'beer-err' }, loadError),
-            h('button', { className: 'beer-btn pri', onClick: () => load(true) }, '重试'))
+            h('button', { className: 'beer-btn pri', onClick: () => load() }, '重试'))
           : h('div', { className: 'beer-muted' }, '加载中…')
       }
-      const angles = data.angles ?? []
       const topics = data.topics ?? []
-
-      // 已经按这个角度建过选题（标题相同）就不再给「建选题」，改成打开那篇，避免重复建。
-      const builtOf = angle => topics.find(item => (item.title || '').trim() === angle.title.trim())
-      const angleCards = angles.map(angle => {
-        const built = builtOf(angle)
-        return h('div', { key: angle.title, className: 'beer-angle' },
-        h('h3', null, angle.title),
-        h('div', { className: 'why' }, angle.why || '（模型没有给出理由）'),
-        angle.materials?.length > 0 && h('div', { className: 'refs' },
-          angle.materials.map(ref => h('span', { key: ref, className: 'beer-chip' }, ref))),
-        h('div', { className: 'acts' },
-          built
-            ? h('button', {
-              className: 'beer-btn', title: built.path,
-              onClick: () => onOpenArticles?.(built.path),
-            }, '已建 · 打开')
-            : h('button', {
-              className: 'beer-btn pri', disabled: !!busy,
-              onClick: () => createTopic(angle),
-            }, busy === angle.title ? '处理中…' : '建选题'),
-          h('button', {
-            className: 'beer-btn', disabled: !!busy,
-            onClick: () => discuss(angle),
-          }, '和 AI 讨论')))
-      })
 
       const topicList = h('div', { className: 'beer-topic-list' },
         topics.length
@@ -2059,7 +1996,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'beer-chip' }, item.status || '选题'),
               h('span', { className: 'beer-muted' }, item.date || ''))))
           : h('div', { className: 'beer-muted', style: { padding: '4px 8px' } },
-            '还没有选题。点上面「＋ 新建选题」自己建一个，或从 AI 建议的角度里挑一个点「建选题」。'))
+            '还没有选题。点上面「＋ 新建选题」自己建一个。'))
 
       // 勾选素材后两种用法：带着它们新建一个选题，或放进已有的「选题」文章（/topics/materials）。
       const materialPicker = matOpen && h('div', { className: 'beer-topic-brief' },
@@ -2116,46 +2053,145 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'beer-topics' },
         h('div', { className: 'beer-topic-hd' },
-          h('b', null, `${data.date} 选题简报`),
-          h('span', { className: 'beer-muted', title: data.briefPath }, data.briefPath),
-          h('button', { className: 'beer-btn', disabled: busy === 'brief', onClick: () => load(true) }, '刷新'),
-          h('button', { className: 'beer-btn', disabled: busy === 'brief', onClick: startNewTopic }, '＋ 新建选题'),
-          h('button', { className: 'beer-btn', disabled: busy === 'brief', onClick: toggleMatMode }, matOpen ? '收起多选素材' : '多选素材 → 放入选题'),
-          h('button', { className: 'beer-btn pri', disabled: busy === 'brief', onClick: regenerate },
-            busy === 'brief' ? '生成中…' : '重新生成')),
+          h('b', null, '选题'),
+          h('span', { className: 'beer-muted' }, '状态为「选题」的文章；每天的 AI 文章在「未知之境」分页。'),
+          h('button', { className: 'beer-btn', disabled: !!busy, onClick: () => load() }, '刷新'),
+          h('button', { className: 'beer-btn pri', disabled: !!busy, onClick: startNewTopic }, '＋ 新建选题'),
+          h('button', { className: 'beer-btn', disabled: !!busy, onClick: toggleMatMode }, matOpen ? '收起多选素材' : '多选素材 → 放入选题')),
         hint && h('div', { className: 'beer-muted' }, hint),
-        promptText && h('div', { className: 'beer-assist' },
-          h('textarea', {
-            readOnly: true, value: promptText, rows: 5, 'aria-label': '讨论角度的 prompt',
-            onFocus: e => e.target.select(),
-          }),
-          h('button', { className: 'beer-btn', onClick: () => copyText(promptText) }, '再次复制')),
         materialPicker,
-        data.exists
-          ? (angles.length
-            ? h('div', null,
-              h('div', { className: 'beer-topic-sec' }, `AI 建议的角度（${angles.length}）`),
-              h('div', { className: 'beer-topics' }, angleCards))
-            : h('div', { className: 'beer-topic-brief' },
-              h('div', { className: 'beer-muted', style: { padding: '9px 0' } },
-                '这份简报里没有解析出角度（模型可能没有按 JSON 回复）。原文在下面，可以点「重新生成」再试一次。'),
-              h(MarkdownPreview, { source: withoutFrontmatter(data.content) })))
-          : h('div', { className: 'beer-topic-brief' },
-            h('div', { className: 'beer-muted', style: { padding: '9px 0' } },
-              '今天还没有选题简报。'),
-            h('button', { className: 'beer-btn pri', disabled: busy === 'brief', onClick: () => load(true) }, '生成今天的简报')),
         h('div', { className: 'beer-topic-sec' }, `已选定的选题（${topics.length}）`),
-        topicList,
-        data.exists && data.content && h('details', { className: 'beer-topic-brief' },
-          h('summary', null, '简报原文'),
-          h(MarkdownPreview, { source: withoutFrontmatter(data.content) })))
+        topicList)
+    }
+
+    // ---- 未知之境分页（#92）：每天一篇 AI 联网检索后写的文章，文末附参考文献 ----
+    // 文章由家里转交 Brew 写，要几分钟：在写时每隔几秒问一次进度，不挡其他分页。
+    // 顶部一句提示词 +「重新生成」（会覆盖当天的文件）；右侧列出往期，点开可以读。
+    const UNKNOWN_POLL_MS = 5000
+
+    /** 当天任务（只认今天的）：running / failed / null。 */
+    function todayJob(data) {
+      return data?.job && data.job.date === data.date ? data.job : null
+    }
+
+    function UnknownView({ narrow, onError }) {
+      const { home } = React.useContext(Connections)
+      const [data, setData] = useState(null)
+      const [loadError, setLoadError] = useState('')
+      const [prompt, setPrompt] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [past, setPast] = useState(null) // 正在看的往期 { path, date, essay }
+
+      const load = useCallback(async ensure => {
+        try {
+          setData(await api('GET', '/unknown' + (ensure ? '?ensure=1' : '')))
+          setLoadError('')
+          onError('')
+        } catch (e) {
+          setLoadError(e.message)
+          onError(e.message)
+        }
+      }, [onError])
+      useEffect(() => { load(!!home) }, [load, home])
+
+      const job = home ? todayJob(data) : null
+      const running = job?.status === 'running'
+      useEffect(() => {
+        if (!running) return undefined
+        const timer = setTimeout(() => load(false), UNKNOWN_POLL_MS)
+        return () => clearTimeout(timer)
+      }, [running, data, load])
+
+      const regenerate = async text => {
+        if (busy || running) return
+        if (data?.exists && !window.confirm('重新生成今天的未知之境？写好后会覆盖当天这一篇。')) return
+        setBusy(true)
+        try {
+          setData(await api('POST', '/unknown/regenerate', { prompt: text }))
+          setPast(null)
+          onError('')
+        } catch (e) { onError(e.message) } finally { setBusy(false) }
       }
+
+      const openEntry = async entry => {
+        if (entry.path === data.path) { setPast(null); return }
+        try {
+          setPast(await api('GET', `/unknown/entry?path=${encodeURIComponent(entry.path)}`))
+          onError('')
+        } catch (e) { onError(e.message) }
+      }
+
+      if (!data) {
+        return loadError
+          ? h('div', { className: 'beer-card' },
+            h('div', { className: 'beer-err' }, loadError),
+            h('button', { className: 'beer-btn pri', onClick: () => load(true) }, '重试'))
+          : h('div', { className: 'beer-muted' }, '加载中…')
+      }
+
+      const entries = data.entries ?? []
+      const shown = past ?? (data.exists ? { path: data.path, date: data.date, essay: data.essay } : null)
+      const status = running
+        ? h('div', { className: 'beer-unk-status' },
+          h('span', null, '正在写今天的未知之境…'),
+          h('span', { className: 'beer-muted' },
+            (job.prompt ? `方向：${job.prompt} · ` : '') + '要几分钟，可以先去做别的，关掉 Beer 再打开会接着等。'))
+        : job?.status === 'failed'
+          ? h('div', { className: 'beer-unk-status' },
+            h('div', { className: 'beer-err' }, `今天的未知之境没写成：${job.error || job.code}`),
+            h('button', { className: 'beer-btn pri', disabled: busy, onClick: () => regenerate(job.prompt || '') },
+              busy ? '提交中…' : '重试'))
+          : null
+
+      const article = shown
+        ? h('div', { className: 'beer-unk-main' },
+          past && h('div', { className: 'beer-muted', style: { paddingTop: 8 } },
+            `${past.date} 的未知之境 · `,
+            h('button', { type: 'button', className: 'beer-linkbtn', onClick: () => setPast(null) }, '回到今天')),
+          shown.essay?.prompt && h('div', { className: 'beer-muted', style: { paddingTop: 8 } }, `提示词：${shown.essay.prompt}`),
+          h(MarkdownPreview, { source: withoutFrontmatter(shown.essay?.content ?? ''), base: shown.path }))
+        : h('div', { className: 'beer-unk-main' },
+          h('div', { className: 'beer-muted', style: { padding: '12px 0' } },
+            running ? '写好后会出现在这里。' : '今天还没有未知之境。'),
+          home && !running && !job && h('button', { className: 'beer-btn pri', disabled: busy, onClick: () => regenerate(prompt.trim()) },
+            '写今天的'))
+
+      const side = h('div', { className: 'beer-unk-side' },
+        h('div', { className: 'beer-topic-sec', style: { padding: '4px 6px' } }, `往期（${entries.length}）`),
+        entries.length
+          ? entries.map(entry => h('button', {
+            key: entry.path, type: 'button', title: entry.path,
+            className: 'beer-art' + (shown?.path === entry.path ? ' on' : ''),
+            onClick: () => openEntry(entry),
+          },
+            h('b', null, entry.title),
+            h('span', { className: 'beer-muted' }, entry.date)))
+          : h('div', { className: 'beer-muted', style: { padding: '4px 6px' } }, '还没有。'))
+
+      return h('div', { className: 'beer-unk' },
+        !home && h('div', { className: 'beer-muted' }, '在设置中启用 Home 后可生成新文章。这里仍能阅读已保存的内容。'),
+        home && h('form', {
+          className: 'beer-unk-hd',
+          onSubmit: e => { e.preventDefault(); regenerate(prompt.trim()) },
+        },
+          h('b', null, `${data.date} 未知之境`),
+          h('input', {
+            value: prompt, maxLength: 200, 'aria-label': '未知之境的提示词',
+            placeholder: '一句话定个方向（可以不填，AI 自己选题）',
+            onChange: e => setPrompt(e.target.value),
+          }),
+          h('button', { className: 'beer-btn pri', type: 'submit', disabled: busy || running },
+            busy ? '提交中…' : running ? '正在写…' : '重新生成')),
+        status,
+        h('div', { className: 'beer-unk-body' + (narrow ? ' narrow' : '') }, article, side))
+    }
 
     // ---- 发布分页：成稿 / 已确认列表，主稿与平台版本逐行对照，确认后发布到 Rin 博客 ----
     // 主稿只是对照的基准，这里不编辑正文；发布失败时留在「已确认」，可以重试。
     // 知乎、小红书没有自动发布接口：准备发布包（文字进剪贴板、图片复制到库外文件夹）后打开发布页，
     // 用户自己粘贴、上传、点发布；回来填链接写进 发布记录.md。不自动登录、不自动提交。
     function PublishView({ narrow, onError }) {
+      const { rin } = React.useContext(Connections)
       const [articles, setArticles] = useState(null)
       const [selectedPath, setSelectedPath] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -2208,6 +2244,17 @@ window.__ModuleLoader__.load({
       }, [])
       useEffect(() => { loadRecord(current?.path) }, [current?.path, loadRecord])
 
+      const approve = async () => {
+        if (!current || busy) return
+        if (!window.confirm('将主稿标为「已确认」并锁定编辑？这一步只修改本地状态。')) return
+        setBusy(true)
+        try {
+          await api('POST', '/publish/approve', { path: current.path, baseVersion: current.version })
+          await load()
+          setNotice({ kind: 'ok', text: '已确认，可制作发布包或回填平台链接。' })
+        } catch (e) { setNotice({ kind: 'bad', text: e.message }) } finally { setBusy(false) }
+      }
+
       const publish = async () => {
         if (!current) return
         setBusy(true)
@@ -2252,6 +2299,33 @@ window.__ModuleLoader__.load({
       }
 
       // 准备知乎 / 小红书发布包：文字写进剪贴板，图片在库外文件夹，再打开发布页。
+      // 已发布的文章：把 Obsidian 里改过的主稿更新到博客上同一篇（#89）。
+      // 博客上那篇已被删时服务端会重新发布一篇，回包带 republished。
+      const updateBlog = async () => {
+        if (!current) return
+        if (!window.confirm(`把「${current.title || '这篇文章'}」的最新主稿更新到 Rin 博客？会覆盖博客上的原文。`)) return
+        setBusy(true)
+        setNotice(null)
+        try {
+          const result = await api('POST', '/publish/update', { path: current.path })
+          const where = result.link || result.feedId
+          setNotice({
+            kind: 'ok',
+            text: result.republished
+              ? `${result.republishReason === 'reused'
+                ? `博客上的 ${result.previousFeedId} 号已经是另一篇文章（原文删掉后编号被复用），没有覆盖它`
+                : '博客上原文已不存在'}，已重新发布（${where}），发布记录写进了 ${result.record}。`
+              : `已更新到 Rin 博客（${where}），发布记录写进了 ${result.record}。`,
+          })
+          onError('')
+        } catch (e) {
+          setNotice({ kind: 'bad', text: `更新到博客失败：${e.message}` })
+        } finally {
+          setBusy(false)
+          await loadRecord(current.path)
+        }
+      }
+
       const openPackage = async platform => {
         if (!current) return
         setPackBusy(platform)
@@ -2371,6 +2445,8 @@ window.__ModuleLoader__.load({
       } else {
         const versions = current.versions || []
         const canPackage = current.status === '已确认' || current.status === '已发布'
+        // 只是给按钮一个提示；能不能更新以服务端解析发布记录的结果为准。
+        const hasRinRecord = /^- .* Rin 博客(?:更新)? \S+\s*$/m.test(recordText || '')
         const packageButtons = canPackage && h('div', { className: 'beer-pub-acts' },
           h('b', null, '发布包'),
           h('button', {
@@ -2485,9 +2561,21 @@ window.__ModuleLoader__.load({
             h('b', { title: current.path }, current.title || '（无标题）'),
             h('span', { className: 'beer-chip' + (current.status === '已确认' ? ' warn' : '') }, current.status),
             h('span', { className: 'beer-muted', title: current.path }, current.path)),
-          current.status === '已发布'
+          current.status === '成稿' && h('div', { className: 'beer-pub-acts' },
+            h('button', { className: 'beer-btn', onClick: approve, disabled: busy }, '仅确认成稿'),
+            h('span', { className: 'beer-muted' }, '本地确认后可使用已有平台版本制作发布包。')),
+          !rin ? h('div', { className: 'beer-muted' }, '在设置中连接 Rin 后可发布到博客。')
+            : current.status === '已发布'
             ? h('div', { className: 'beer-pub-acts' },
-              h('span', { className: 'beer-muted' }, '这篇已经发布过了；这里可以用来重看发布包、给知乎 / 小红书补链接。'))
+              h('button', {
+                className: 'beer-btn pri',
+                onClick: updateBlog,
+                disabled: busy || !hasRinRecord,
+                title: hasRinRecord ? '' : '发布记录里没有 Rin 博客的记录，不知道该更新哪一篇',
+              }, busy ? '更新中…' : '更新到博客'),
+              h('span', { className: 'beer-muted' }, hasRinRecord
+                ? '在 Obsidian 里改完正文后点这里，覆盖博客上的同一篇；状态和正文都不动。也可以重看发布包、给知乎 / 小红书补链接。'
+                : '发布记录里没有 Rin 博客的记录，没法更新；这里可以重看发布包、给知乎 / 小红书补链接。'))
             : h('div', { className: 'beer-pub-acts' },
               h('button', { className: 'beer-btn pri', onClick: publish, disabled: busy },
                 busy ? '发布中…' : current.status === '已确认' ? '重试发布到 Rin 博客' : '确认并发布到 Rin 博客'),
@@ -3066,7 +3154,7 @@ window.__ModuleLoader__.load({
       const allEntries = data.entries ?? data.items ?? []
       const emptyText = data.exists
         ? '今天没有日程。'
-        : '库里还没有 日程.md。在 Obsidian 里写一条，或在对话里让 AI 记一条。'
+        : '在上方输入一件事，回车保存到资料库的「日程.md」。'
       let body
       if (view === 'done') {
         body = data.done?.length
@@ -3201,7 +3289,7 @@ window.__ModuleLoader__.load({
 
     // ---- 识别到日程（#55）：对话里解析出来、还没确认的日程，固定在右栏最上面 ----
     // 数据来自 GET /schedule/pending（服务端按当前库过滤 schedule-pending 状态）。
-    // 卡片每 25 秒自己刷新一次，所以对话里刚解析出的日程不用手动刷新首页就会出现。
+    // 卡片每 5 秒自己刷新一次（窗口回到前台也刷新），对话里刚解析出或刚确认的日程不用手动刷新首页（#87）。
     // ✕ 只隐藏当前这批条目的编号（新识别结果还会出现），不删服务端状态；
     // 「改一下」先 dismiss 旧条目再放复述进对话草稿，旧版本之后不能再被接受。
 
@@ -3254,12 +3342,17 @@ window.__ModuleLoader__.load({
       ].join('\n')
     }
 
-    function PendingScheduleCard({ onError, onAccepted, onRestate }) {
+    function PendingScheduleCard({ onError, onAccepted, onRestate, onConfirmed }) {
       const [entries, setEntries] = useState([])
       // 只隐藏「点 ✕ 时已经显示过」的条目编号；之后新识别出的条目照常出现。
       const [hiddenIds, setHiddenIds] = useState([])
       const [busyId, setBusyId] = useState('')
       const seq = useRef(0)
+      // #87：服务端返回当前库最近一次确认日程的时间；对话里确认后它会变，首页据此立刻重读左栏和小月历。
+      const confirmedAt = useRef(undefined)
+      // onConfirmed 每次渲染都是新函数，放 ref 里，免得轮询的 effect 跟着重建。
+      const onConfirmedRef = useRef(onConfirmed)
+      onConfirmedRef.current = onConfirmed
 
       const load = useCallback(async () => {
         const mine = ++seq.current
@@ -3268,15 +3361,27 @@ window.__ModuleLoader__.load({
           // 轮询 / 接受后的刷新可能乱序返回，只认最后一次发出的请求。
           if (mine !== seq.current) return
           setEntries(Array.isArray(data.entries) ? data.entries : [])
+          const latest = data.confirmedAt ?? null
+          if (confirmedAt.current !== undefined && latest !== confirmedAt.current) onConfirmedRef.current?.()
+          confirmedAt.current = latest
         } catch (e) {
           if (mine === seq.current) onError(e.message)
         }
       }, [onError])
 
+      // #87：5 秒轮询一次，窗口回到前台时也立刻刷新，对话里确认后卡片很快消失。
+      // 即使还没刷新到，服务端也会挡住第二次确认，这里只是让界面别显示过期的卡片。
       useEffect(() => {
         load()
-        const timer = setInterval(load, 25000)
-        return () => clearInterval(timer)
+        const timer = setInterval(load, 5000)
+        const onVisible = () => { if (document.visibilityState === 'visible') load() }
+        window.addEventListener('focus', load)
+        document.addEventListener('visibilitychange', onVisible)
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener('focus', load)
+          document.removeEventListener('visibilitychange', onVisible)
+        }
       }, [load])
 
       const dropEntry = id => setEntries(list => list.filter(item => item.id !== id))
@@ -3399,9 +3504,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'beer-muted' }, '还没加入日程。加入后才写进 日程.md；改一下只放进对话草稿，不会自动发送。'))
     }
 
-    // ---- 首页：两栏骨架（左「日程与待办」，右「识别到日程 → 小月历 → 等你处理 → 今天的选题 → 正在写 → 录音」） ----
-    // 首屏只等快速的 GET /home；GET /home?ensure=1 在首屏之后才发，生成中 / 失败都只影响
-    // 「今天的选题」卡片。每天第一次打开自动生成简报的逻辑不变。没有会话时照常可用。
+    // ---- 首页：两栏骨架（左「日程与待办」，右「识别到日程 → 小月历 → 等你处理 → 今天的未知之境 → 正在写 → 录音」） ----
+    // 首屏只等快速的 GET /home；GET /home?ensure=1 在首屏之后才发（当天没有就开始写「未知之境」，#92），
+    // 在写 / 失败都只影响「今天的未知之境」卡片。没有会话时照常可用。
 
     const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
@@ -3524,7 +3629,7 @@ window.__ModuleLoader__.load({
           icon: '冲',
           tone: 'bad',
           title: item.path,
-          sub: ['编辑冲突 · Obsidian 和 Beer 各改了一份',
+          sub: ['编辑冲突 · 文件在其他地方改过',
             formatRelativeTime(item.detectedAt) ? ` · ${formatRelativeTime(item.detectedAt)}` : ''],
           action: '对比',
           actionTitle: '打开这份文件对比两个版本',
@@ -3532,9 +3637,57 @@ window.__ModuleLoader__.load({
         })))
     }
 
+    // 首页「今天的未知之境」（#92）：标题 +「阅读 →」；在写时每隔几秒问一次 GET /unknown，写好了换成标题。
+    function UnknownHomeCard({ unknown, ensuring, ensureError, onOpenTab }) {
+      const [live, setLive] = useState(unknown)
+      useEffect(() => { setLive(unknown) }, [unknown])
+      const running = live?.status === 'running'
+      useEffect(() => {
+        if (!running) return undefined
+        const timer = setTimeout(async () => {
+          try {
+            const state = await api('GET', '/unknown')
+            const job = todayJob(state)
+            setLive({
+              path: state.path,
+              exists: state.exists,
+              title: state.essay?.title ?? null,
+              status: job?.status === 'running' ? 'running' : state.exists ? 'ready' : job?.status === 'failed' ? 'failed' : 'none',
+              error: job?.status === 'failed' ? job.error : undefined,
+            })
+          } catch {
+            setLive(current => ({ ...current })) // 家里暂时连不上：过一会儿再问
+          }
+        }, UNKNOWN_POLL_MS)
+        return () => clearTimeout(timer)
+      }, [running, live])
+
+      const state = live ?? { status: 'none' }
+      const open = () => onOpenTab('unknown')
+      let body
+      if (state.exists) {
+        body = h('div', { className: 'beer-home-brieftitle', title: state.path }, state.title || '今天的未知之境已写好')
+      } else if (state.status === 'running' || (ensuring && state.status === 'none')) {
+        body = h('div', { className: 'beer-home-empty' }, '正在写今天的未知之境…')
+      } else if (state.status === 'failed' || ensureError) {
+        body = h('div', { className: 'beer-err', style: { margin: 0 } },
+          `今天的未知之境没写成：${state.error || ensureError}；可以到未知之境分页重试。`)
+      } else {
+        body = h('div', { className: 'beer-home-empty' }, '今天还没有未知之境。')
+      }
+      return h('div', { className: 'beer-home-card' },
+        h('div', { className: 'beer-home-card-hd' },
+          h('b', null, '今天的未知之境'),
+          h('button', { type: 'button', className: 'beer-linkbtn', onClick: open }, state.exists ? '阅读 →' : '打开 →')),
+        body,
+        state.exists && state.status === 'running' && h('div', { className: 'beer-muted' }, '正在重新生成…'),
+        state.exists && state.status === 'failed' && h('div', { className: 'beer-muted' }, `重新生成没成功：${state.error}`))
+    }
+
     function HomeView({
       narrow, onOpenTab, onOpenArticle, onOpenConflict, onError, onSayInChat, onRestate,
     }) {
+      const { home: connected, reminder } = React.useContext(Connections)
       const [home, setHome] = useState(null)
       const [ensuring, setEnsuring] = useState(true)
       const [ensureError, setEnsureError] = useState('')
@@ -3546,7 +3699,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let alive = true
-        setEnsuring(true)
+        setEnsuring(!!connected)
         setEnsureError('')
         const load = async () => {
           try {
@@ -3558,6 +3711,7 @@ window.__ModuleLoader__.load({
             if (alive) onError(e.message)
             return
           }
+          if (!connected) return
           // 首屏已经画出来了：ensure 慢慢生成，成功就整页补一次，失败只记在选题卡片里。
           try {
             const ensured = await api('GET', '/home?ensure=1')
@@ -3570,7 +3724,7 @@ window.__ModuleLoader__.load({
         }
         load()
         return () => { alive = false }
-      }, [onError])
+      }, [onError, connected])
 
       if (!home) return h('div', { className: 'beer-muted' }, '加载中…')
 
@@ -3578,11 +3732,9 @@ window.__ModuleLoader__.load({
       const pending = tasks.publishPending ?? []
       const conflicts = tasks.editConflicts ?? []
       const writing = tasks.writing ?? []
-      const brief = tasks.brief
       const openCount = pending.length + conflicts.length
-      const briefError = ensureError || brief.error || ''
       const processing = recordings.processing ?? []
-      const showRecording = processing.length > 0 || recordings.failedCount > 0
+      const showRecording = connected && (processing.length > 0 || recordings.failedCount > 0)
       // #49：日程数字来自 GET /home 的 schedule.summary；完整列表由卡片自己读 /schedule。
       const scheduleSummary = home.schedule?.summary ?? { today: 0, overdue: 0, dueThisWeek: 0, unscheduled: 0 }
       // 勾选 / 删除 / 接受识别结果后刷新顶部汇总句（卡片自己的列表已经刷新过），
@@ -3611,35 +3763,19 @@ window.__ModuleLoader__.load({
           h(ScheduleCard, {
             onError, onOpenArticle, onChanged: refreshHome, onSayInChat,
             selectedDate, onSelectDate: selectDate,
-            refreshKey: scheduleRefresh,
+            refreshKey: `${scheduleRefresh}-${!!reminder}`,
           }),
           h('div', { className: 'beer-home-col' },
             // 右栏顺序固定为：识别到日程（#55，条件显示）→ 小月历（#52）→ 等你处理（#48）
-            // → 今天的选题 → 正在写 → 录音。
-            h(PendingScheduleCard, { onError, onAccepted: afterPendingAccepted, onRestate }),
+            // → 今天的未知之境（#92）→ 正在写 → 录音。
+            h(PendingScheduleCard, { onError, onAccepted: afterPendingAccepted, onRestate, onConfirmed: refreshHome }),
             h(CalendarCard, {
               selectedDate, onSelectDate: selectDate,
               refreshKey: scheduleRefresh, onError,
             }),
             h('div', { className: 'beer-home-card' },
               h(WaitingCard, { tasks, onOpenTab, onOpenConflict })),
-            h('div', { className: 'beer-home-card' },
-              h('div', { className: 'beer-home-card-hd' },
-                h('b', null, '今天的选题'),
-                brief.exists && h('button', {
-                  type: 'button', className: 'beer-linkbtn', onClick: () => onOpenTab('topics'),
-                }, '打开简报 →')),
-              brief.exists
-                ? h('div', { className: 'beer-home-brieftitle', title: brief.path },
-                  brief.title || '今天的简报已生成')
-                : ensuring
-                  ? h('div', { className: 'beer-home-empty' }, '生成中…')
-                  : briefError
-                    ? h('div', { className: 'beer-err', style: { margin: 0 } },
-                      `今天的选题简报没能生成：${briefError}；可以到选题页重试。`)
-                    : h('div', { className: 'beer-home-empty' }, '今天还没有选题简报。'),
-              brief.exists && brief.angleCount > 1 &&
-                h('div', { className: 'beer-muted' }, `另有 ${brief.angleCount - 1} 个备选角度`)),
+            (connected || tasks.unknown?.exists) && h(UnknownHomeCard, { unknown: tasks.unknown, ensuring, ensureError, onOpenTab }),
             h('div', { className: 'beer-home-card' },
               h('div', { className: 'beer-home-card-hd' },
                 h('b', null, '正在写'),
@@ -3672,11 +3808,54 @@ window.__ModuleLoader__.load({
 
     // ---- 素材分页：类型 / 标签 / 状态筛选、素材卡片、标签表编辑；点卡片用 LibraryView 预览 ----
 
-    function MaterialsView({ narrow, onError, openRequest }) {
+    function CaptureMaterial({ onCancel, onSaved, capabilities }) {
+      const [title, setTitle] = useState('')
+      const [content, setContent] = useState('')
+      const [link, setLink] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const submit = async e => {
+        e.preventDefault()
+        if (busy || !content.trim()) return
+        setBusy(true)
+        setError('')
+        try {
+          const name = title.trim() || content.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').slice(0, 40)
+          const result = link
+            ? await api('POST', '/materials/import/url', { title: title.trim(), url: content, saveOnFailure: true })
+            : await api('POST', '/materials/import/text', { title: name, content })
+          onSaved(result)
+        } catch (e) {
+          setError(e.message)
+          setBusy(false)
+        }
+      }
+      return h('form', { className: 'beer-tagbar beer-capture', onSubmit: submit },
+        h('div', { className: 'beer-rowo' },
+          h('button', { type: 'button', className: 'beer-pill' + (!link ? ' on' : ''), 'aria-pressed': !link, onClick: () => setLink(false) }, '文字'),
+          h('button', { type: 'button', className: 'beer-pill' + (link ? ' on' : ''), 'aria-pressed': link, onClick: () => setLink(true) }, '网址')),
+        h('input', {
+          value: title, 'aria-label': '素材标题', maxLength: 100,
+          onChange: e => setTitle(e.target.value), placeholder: link ? '标题（可选）' : '标题（留空时取正文首行）',
+        }),
+        h('textarea', {
+          value: content, 'aria-label': link ? '素材网址' : '素材正文', autoFocus: true,
+          onChange: e => setContent(e.target.value), placeholder: link ? '粘贴网址或分享文字' : '写下或粘贴一段文字…',
+        }),
+        error && h('div', { className: 'beer-err', role: 'alert' }, error),
+        h('div', { className: 'beer-rowo' },
+          h('span', { className: 'beer-muted', style: { flex: '1 1 180px' } }, link
+            ? (capabilities.home ? '平台链接交给 Home。' : '平台链接仅保存网址。') + (capabilities.web ? '其他网址联网提取正文。' : '其他网址仅保存在本地。')
+            : '以 Markdown 格式保存在当前资料库。'),
+          h('button', { className: 'beer-btn', type: 'button', disabled: busy, onClick: onCancel }, '取消'),
+          h('button', { className: 'beer-btn pri', type: 'submit', disabled: busy || !content.trim() }, busy ? '保存中…' : '保存素材')))
+    }
+
+    function MaterialsView({ narrow, onError, openRequest, capabilities, notify, vaultPath }) {
       const [data, setData] = useState(null)
       const [filter, setFilter] = useState({ type: '', tag: '', status: '' })
       const [detail, setDetail] = useState(null)
-      const [ready, setReady] = useState(false)
+      const [capturing, setCapturing] = useState(false)
       const [editingTags, setEditingTags] = useState(false)
       const [tagDraft, setTagDraft] = useState([])
       const [tagInput, setTagInput] = useState('')
@@ -3700,13 +3879,19 @@ window.__ModuleLoader__.load({
         } catch (e) { onError(e.message) }
       }, [filter, onError])
 
-      // 第一次打开素材页：先建出 素材/说明.md 和 素材/标签表.md（已有的不动），再读列表。
-      useEffect(() => {
-        let alive = true
-        api('POST', '/materials/init').catch(() => {}).then(() => { if (alive) setReady(true) })
-        return () => { alive = false }
-      }, [])
-      useEffect(() => { if (ready) load() }, [ready, load])
+      // 浏览旧库时不写说明和标签表。素材首次保存时服务端才会初始化它们。
+      useEffect(() => { load() }, [load])
+
+      const captured = result => {
+        setCapturing(false)
+        if (result.video) {
+          notify('链接已提交给 Home，可到录音分页查看进度。')
+          return
+        }
+        setDetail(result.entry)
+        setFilter({ type: '', tag: '', status: '' })
+        notify(result.warning || '已保存到 ' + result.entry.path)
+      }
 
       // 搜索里点到素材页的命中：直接进那一条的预览。
       const handledOpen = useRef(null)
@@ -3817,7 +4002,7 @@ window.__ModuleLoader__.load({
       if (detail) {
         return h('div', { className: 'beer-mat-detail' },
           h('div', { className: 'beer-mat-bar' },
-            h('button', { className: 'beer-btn', onClick: () => setDetail(null) }, '← 素材列表'),
+            h('button', { className: 'beer-btn', onClick: () => { setDetail(null); load() } }, '← 素材列表'),
             h('b', { title: detail.path }, detail.title),
             detail.type && h('span', { className: 'beer-chip' }, detail.type),
             detail.tags?.length > 0 && h('span', { className: 'beer-tags' }, detail.tags.map(tag => h('span', { key: tag, className: 'beer-chip' }, '#' + tag))),
@@ -3826,6 +4011,7 @@ window.__ModuleLoader__.load({
               title: '把这条素材移到回收站', disabled: !!removing,
               onClick: () => removeEntry(detail, { fromDetail: true }),
             }, removing ? '删除中…' : '删除')),
+          h('div', { className: 'beer-muted', style: { overflowWrap: 'anywhere' } }, vaultPath + '/' + detail.path),
           h(LibraryView, {
             key: detail.path,
             folder: detail.folder,
@@ -3846,7 +4032,7 @@ window.__ModuleLoader__.load({
       const tagEditor = editingTags && h('div', { className: 'beer-tagbar' },
         h('div', { className: 'beer-rowo' },
           h('b', null, '素材标签表'),
-          h('span', { className: 'beer-muted' }, '素材标签只能从这张表里选；也可以直接在 Obsidian 里改 内容库/素材/标签表.md'),
+          h('span', { className: 'beer-muted' }, '新增标签会保存在「内容库/素材/标签表.md」。'),
           h('button', { className: 'beer-btn ghost', style: { marginLeft: 'auto' }, onClick: () => setEditingTags(false) }, '收起')),
         h('div', { className: 'beer-tags' },
           tagDraft.length
@@ -3885,10 +4071,12 @@ window.__ModuleLoader__.load({
             filtered && h('button', { className: 'beer-btn ghost', onClick: () => setFilter({ type: '', tag: '', status: '' }) }, '清除筛选'))),
         h('div', { className: 'beer-mat-head' },
           h('span', { className: 'beer-muted' }, data ? `${entries.length} 条素材` : ''),
+          h('button', { className: 'beer-btn pri', 'aria-expanded': capturing, onClick: () => setCapturing(true) }, '新建素材'),
           h('button', { className: 'beer-btn', onClick: editingTags ? () => setEditingTags(false) : openTagEditor },
             editingTags ? '收起标签表' : '标签表…'),
           h('button', { className: 'beer-btn' + (selectMode ? ' pri' : ''), onClick: toggleSelectMode },
             selectMode ? '退出多选' : '多选素材')),
+        capturing && h(CaptureMaterial, { onCancel: () => setCapturing(false), onSaved: captured, capabilities }),
         tagEditor,
         // 多选素材放进选题：选一篇「选题」文章，勾选卡片后调用 /topics/materials。
         selectMode && h('div', { className: 'beer-matselectbar' },
@@ -3915,7 +4103,7 @@ window.__ModuleLoader__.load({
           selectMsg && h('span', { className: 'beer-muted' }, selectMsg)),
         !data ? h('div', { className: 'beer-muted' }, '加载中…')
           : !entries.length ? h('div', { className: 'beer-muted' },
-            filtered ? '没有符合条件的素材，换一个筛选试试。' : '素材文件夹还是空的。录音转写完成后会自动出现在这里；也可以在对话里让 AI 整理素材。')
+            filtered ? '没有符合条件的素材，换一个筛选试试。' : '点「新建素材」保存文字或网址，也可以在对话里让 AI 整理素材。')
             : h('div', { className: 'beer-mgrid' }, entries.map(entry => {
               const on = selectMode && selected.includes(entry.path)
               const asking = !selectMode && confirming === entry.path
@@ -3961,29 +4149,29 @@ window.__ModuleLoader__.load({
     // 素材卡片底栏的类型色块：只给常见的几种上色，其余用默认灰底。
     const TYPE_TONES = { 视频: 't-video', 图文: 't-note', 录音: 't-audio', 会议: 't-audio', 口述灵感: 't-audio', 课程讲座: 't-audio' }
 
-    // 设置弹层（#33）：顶栏齿轮打开。列出钥匙串密钥的状态，逐个填写保存；配置项只读。
-    // 输入框永远是空的，不回显、不预填已有值；接口也从不返回密钥本身。
-    const SECRET_INFO = [
-      ['home-api-key', 'Mac mini 家里服务的访问密钥'],
-      ['reminder-api-key', '云端提醒服务的访问密钥'],
-      ['opencode-go-api-key', 'opencode go 的 API key（模型调用、查限额）'],
-      ['rin-admin-username', 'Rin 博客管理员账号'],
-      ['rin-admin-password', 'Rin 博客管理员密码'],
+    // 设置只显示目标地址和凭据状态。切换地址后，必须为新地址单独填写凭据。
+    const SERVICES = [
+      ['home', 'Home', 'homeApiBase', '向网关发送录音、平台链接和未知之境选题，读取设备与任务状态。',
+        [['home-api-key', 'Home 访问密钥']]],
+      ['reminder', '邮件提醒', 'reminderApiBase', '将日程标题、时间和地点交给发信服务。停用后已创建的提醒仍可能发出。',
+        [['reminder-api-key', '发信服务访问密钥']]],
+      ['rin', 'Rin 博客', 'rinApiBase', '确认发布时转存文中图片并上传正文。账号和密码仅供本站登录。',
+        [['rin-admin-username', '管理员账号'], ['rin-admin-password', '管理员密码']]],
+      ['opencode', 'OpenCode Go', 'opencodeGoBase', '查询额度；生成平台版本或归纳规则时发送相关稿件。',
+        [['opencode-go-api-key', 'OpenCode Go API Key']]],
+      ['web', '普通网页采集', null, '访问导入的网址提取正文，预览和编辑时允许加载外链图片。'],
+    ]
+    const AUTOMATIONS = [
+      ['autoAdvanceSchedule', '自动推进重复日程', null, '已结束的重复事件将写入下一次日程。开启邮件服务后按偏好创建提醒。'],
+      ['autoSyncRecordings', '自动取回录音与图文', null, '从当前 Home 取回任务并写入本库，成功后通知 Home 已入库。'],
     ]
     const SECRET_STATUS = {
       present: ['已存', ' ok'],
       missing: ['未存', ' bad'],
       error: ['读取出错', ' bad'],
     }
-    const CONFIG_LABELS = [
-      ['homeApiBase', '家里服务地址'],
-      ['reminderApiBase', '提醒服务地址'],
-      ['rinApiBase', 'Rin 博客地址'],
-      ['opencodeGoBase', 'opencode go 地址'],
-      ['audioCacheLimitGB', '录音缓存上限（GB）'],
-    ]
 
-    function SecretRow({ name, label, status, onSaved }) {
+    function SecretRow({ name, label, status, base, onSaved }) {
       const [value, setValue] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
@@ -3997,10 +4185,10 @@ window.__ModuleLoader__.load({
         setError('')
         setDone(false)
         try {
-          await api('PUT', '/settings/secrets/' + encodeURIComponent(name), { value })
+          await api('PUT', '/settings/secrets/' + encodeURIComponent(name), { value, base })
           setValue('')
           setDone(true)
-          onSaved(name)
+          await onSaved(name)
         } catch (err) {
           setError(err.message || '保存失败')
         } finally { setBusy(false) }
@@ -4022,13 +4210,66 @@ window.__ModuleLoader__.load({
         error && h('div', { className: 'beer-err', role: 'alert' }, error))
     }
 
-    function SettingsOverlay({ onClose, onSaved }) {
+    function ServiceRow({ definition, settings, onSaved, vaultPath }) {
+      const [name, label, key, description, credentials] = definition
+      const original = (key && settings.config[key]) || ''
+      const [base, setBase] = useState(original)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const active = settings.capabilities[name]
+      const enabled = settings.enabled[name] ?? active
+      const dirty = base.trim() !== original
+      const unavailable = name === 'autoSyncRecordings' && !settings.capabilities.home
+      const save = async next => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          await api('PUT', '/settings/services/' + name, {
+            enabled: next, base: key && next ? base.trim() : undefined, vaultPath,
+          })
+          await onSaved(name)
+        } catch (e) { setError(e.message) } finally { setBusy(false) }
+      }
+      return h('section', { className: 'beer-secret', 'aria-label': label },
+        h('div', { className: 'beer-secret-hd' },
+          h('b', null, label),
+          h('span', { className: 'beer-chip' + (active ? ' ok' : '') }, active ? '已启用' : enabled ? '待填写凭据' : '未启用'),
+          (enabled || !key) && h('button', {
+            className: 'beer-btn', disabled: busy || unavailable, style: { marginLeft: 'auto' },
+            onClick: () => save(!enabled), 'aria-label': (enabled ? '停用' : '启用') + label,
+          }, unavailable ? '先连接 Home' : enabled ? '停用' : '启用')),
+        h('span', { className: 'beer-muted' }, description),
+        key && h('form', { onSubmit: e => { e.preventDefault(); save(true) } },
+          h('input', {
+            type: 'url', value: base, spellCheck: false, required: true,
+            placeholder: '服务地址 https://…', 'aria-label': label + '地址',
+            onChange: e => { setBase(e.target.value); setError('') },
+          }),
+          (!enabled || dirty) && h('button', {
+            className: 'beer-btn', disabled: busy || !base.trim(), type: 'submit',
+          }, enabled ? '更换地址' : '保存并启用')),
+        error && h('div', { className: 'beer-err', role: 'alert' }, error),
+        enabled && dirty && h('div', { className: 'beer-muted' }, '更换地址后需另存凭据。'),
+        enabled && !dirty && credentials?.map(([key, title]) => h(SecretRow, {
+          key: key + original, name: key, base: original, label: title, status: settings.secrets[key], onSaved,
+        })))
+    }
+
+    function SettingsOverlay({ onClose, onSaved, vaultPath }) {
       const [settings, setSettings] = useState(null) // null = 加载中；{ config, secrets } 或 { error }
       const load = useCallback(async () => {
         try { setSettings(await api('GET', '/settings')) } catch (e) { setSettings({ error: e.message || '读取设置失败' }) }
       }, [])
       useEffect(() => { load() }, [load])
-      const saved = name => { load(); onSaved(name) }
+      const saved = async name => {
+        await onSaved(name)
+        await load()
+      }
+      const row = definition => h(ServiceRow, {
+        key: definition[0] + (settings.config[definition[2]] ?? ''),
+        definition, settings, onSaved: saved, vaultPath,
+      })
       return h('div', {
         className: 'beer-overlay', 'data-dsh-no-drag': '',
         onKeyDown: e => { if (e.key === 'Escape') { e.preventDefault(); onClose() } },
@@ -4040,19 +4281,17 @@ window.__ModuleLoader__.load({
           h('button', { className: 'beer-btn ghost', onClick: onClose, 'aria-label': '关闭设置', autoFocus: true }, '✕')),
         h('div', { className: 'beer-set' },
           settings?.error && h('div', { className: 'beer-err', role: 'alert' }, settings.error),
-          h('h3', null, '密钥（存在本机 macOS 钥匙串）'),
-          SECRET_INFO.map(([name, label]) => h(SecretRow, {
-            key: name, name, label, status: settings?.secrets?.[name], onSaved: saved,
-          })),
-          h('h3', null, '配置项（只读）'),
           settings?.config
-            ? h('dl', { className: 'beer-cfg' },
-              CONFIG_LABELS.map(([key, label]) => [
-                h('dt', { key: key + '-t' }, label),
-                h('dd', { key: key + '-d' }, settings.config[key] == null || settings.config[key] === '' ? '（未设置）' : String(settings.config[key])),
-              ]))
-            : !settings?.error && h('div', { className: 'beer-muted' }, '加载中…'),
-          h('div', { className: 'beer-muted' }, '改地址请改 profile 的 cordis.patch.yml。'))))
+            ? h(React.Fragment, null,
+              h('h3', null, '可选连接 · 本机凭据按地址保存在 macOS 钥匙串'),
+              SERVICES.map(row),
+              h('span', { className: 'beer-muted' }, '录音缓存上限 ' + settings.config.audioCacheLimitGB + ' GB'),
+              vaultPath && h(React.Fragment, null,
+                h('h3', null, '当前资料库的自动任务'),
+                h('div', { className: 'beer-muted', style: { overflowWrap: 'anywhere' } }, vaultPath),
+                h('div', { className: 'beer-muted' }, '仅在确认其他设备或程序已停止同一任务后启用。'),
+                AUTOMATIONS.map(row)))
+            : !settings?.error && h('div', { className: 'beer-muted' }, '加载中…'))))
     }
 
     // 顶栏 opencode go 限额：GET /api/beer/quota，5 分钟刷新一次，点一下立即重查。
@@ -4089,15 +4328,13 @@ window.__ModuleLoader__.load({
     // ---- 录音分页：拖入上传、五步进度、取回并写入素材、展开摘要 ----
 
     const REC_POLL_MS = 5000
-    const REC_SYNC_MS = 60 * 1000
     const MACHINE_REFRESH_MS = 30 * 1000
     const MACHINE_NAMES = [['mac_mini', 'Mac mini'], ['windows', 'Windows'], ['nas', 'NAS']]
     const REC_STATUS = { processing: '处理中', ready: '待取回', stored: '已入库', failed: '失败' }
     const STEP_MARK = { done: '✓', running: '…', failed: '✕', pending: '○' }
     const SUMMARY_TYPES = ['会议', '口述灵感', '课程讲座', '视频', '图文']
     // 录音分页能直接提交的链接（#34、#64）：由服务端按平台清单（家里的 GET /links/platforms）判断，
-    // 这里只取出分享文字里的链接、显示清单里的平台名。家里交回的错误码不能重试，取回时自动按普通链接存。
-    const HANDBACK_CODES = ['NO_VIDEO_IN_POST']
+    // 这里只取出分享文字里的链接、显示清单里的平台名。
 
     function hasLink(raw) {
       return /https?:\/\/\S/i.test(String(raw ?? ''))
@@ -4130,6 +4367,7 @@ window.__ModuleLoader__.load({
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest()
         xhr.open('POST', API + '/recordings')
+        if (scope) xhr.setRequestHeader('x-beer-vault', scope)
         xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
         xhr.onload = () => {
           let data = {}
@@ -4297,7 +4535,7 @@ window.__ModuleLoader__.load({
         try {
           await api('POST', '/materials/import/url', { url, prefer: usePlatformSubtitles ? 'platform' : 'asr', platformOnly: true })
           setVideoLink('')
-          setNotice('已交给家里，完成后取回就会在素材栏出现「视频」条目（小红书图文笔记是「图文」条目）；没有视频的帖子会自动按普通链接存进素材栏')
+          setNotice('已交给家里，完成后取回就会在素材栏出现「视频」条目（小红书图文笔记、公众号文章、X 图文帖和长文是「图文」条目）')
           await load()
         } catch (e) {
           setError(e.code === 'home_unreachable' ? '家里暂时连不上，链接没有提交，请稍后重试' : e.message)
@@ -4310,9 +4548,25 @@ window.__ModuleLoader__.load({
         setError('')
         setNotice('')
         try {
-          const result = await syncNow()
+          const result = await syncNow(vaultPath)
           const count = result?.imported?.length ?? 0
-          setNotice(count ? `已取回 ${count} 条录音，写进素材` : '没有新的录音需要取回')
+          const pending = (result?.skipped ?? []).filter(item => item.reason)
+          const confirmed = (result?.skipped?.length ?? 0) - pending.length
+          const messages = []
+          if (count) messages.push(`已取回 ${count} 条素材`)
+          if (confirmed) messages.push(`已补确认 ${confirmed} 条`)
+          if (pending.length) {
+            const { id, missing, reason } = pending[0]
+            const hints = {
+              source: '来源信息不一致或无法核实，请检查 Home 返回的原链接',
+              manifest: '原图清单不完整，请检查 Home 的采集结果',
+              pending: '已有写入任务，请稍后重试',
+              duplicate: '库里有多个相同编号，请核对素材条目',
+            }
+            const hint = hints[missing] ?? `请核对 ${missing ?? reason} 后重试`
+            messages.push(`${pending.length} 条尚未确认入库。编号 ${id}，${hint}`)
+          }
+          setNotice(messages.join('。') || '没有新的录音需要取回')
           await load()
         } catch (e) { setError(e.message) } finally { setSyncing(false) }
       }
@@ -4391,12 +4645,17 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const openInObsidian = rec => {
-        const entry = entryPaths?.[rec.id]
-        if (!entry) { setError('这条录音还没取回入库；先点「取回并写入素材」'); return }
-        const abs = String(vaultPath).replace(/[\\/]+$/, '') + '/' + entry
-        const uri = 'obsidian://open?path=' + encodeURIComponent(abs)
-        try { window.open(uri, '_blank') } catch { setError('没能打开 Obsidian，可以在 Obsidian 里按路径找到这条素材') }
+      // 后台取回没有面板回调。打开时从当前库找，重启、条目改名后也能定位。
+      const openInObsidian = async rec => {
+        try {
+          const entry = await api('GET', `/recordings/${encodeURIComponent(rec.id)}/entry`)
+          if (entry.vaultPath !== vaultPath) throw Error('资料库已切换，请刷新后再试')
+          if (entry.source !== (rec.source_url || '录音') || (rec.original_path && entry.original !== rec.original_path)) {
+            throw Error('素材来源与任务不符，请核对录音编号')
+          }
+          const abs = String(vaultPath).replace(/[\\/]+$/, '') + '/' + entry.path
+          window.open('obsidian://open?path=' + encodeURIComponent(abs), '_blank')
+        } catch (e) { setError(e.message) }
       }
 
       const askAi = async rec => {
@@ -4427,13 +4686,12 @@ window.__ModuleLoader__.load({
             h('span', { className: 'beer-chip' + (rec.status === 'failed' ? ' bad' : '') }, REC_STATUS[rec.status] ?? rec.status ?? '未知'),
             // 视频按「视频」、图文按「图文」摘要时不再重复显示；改成别的摘要类型才显示
             rec.summary_type && !(video && rec.summary_type === kindLabel) && h('span', { className: 'beer-chip' }, rec.summary_type),
-            rec.status === 'failed' && !HANDBACK_CODES.includes(rec.error_code) && h('button', { className: 'beer-btn', onClick: () => retry(rec.id), disabled: retrying === rec.id }, retrying === rec.id ? '重试中…' : '重试'),
+            rec.status === 'failed' && h('button', { className: 'beer-btn', onClick: () => retry(rec.id), disabled: retrying === rec.id }, retrying === rec.id ? '重试中…' : '重试'),
             rec.status !== 'processing' && h('button', { className: 'beer-btn', onClick: () => removeRecord(rec), disabled: deleting === rec.id, title: '删除记录，对应素材条目移到回收站' + (video ? '' : '；NAS 上的原件保留') }, deleting === rec.id ? '删除中…' : '删除')),
           h('div', { className: 'beer-steps' }, steps.map(step =>
             h('span', { key: step.key, className: 'beer-step ' + step.status }, `${STEP_MARK[step.status] ?? '○'} ${step.name}`))),
           progress > 0 && progress < 100 && h('div', { className: 'beer-bar' }, h('i', { style: { width: progress + '%' } })),
           (rec.error_code || rec.error) && h('div', { className: 'beer-err' }, [rec.error_code, rec.error].filter(Boolean).join(' · ')),
-          HANDBACK_CODES.includes(rec.error_code) && h('div', { className: 'beer-muted' }, '不用重试：取回时会自动按普通链接存进素材栏'),
           rec.mail_error && h('div', { className: 'beer-err' }, '通知邮件没发出去：' + rec.mail_error),
           video && (rec.author || rec.text_source_label) && h('div', { className: 'beer-muted' },
             [rec.author && `作者：${rec.author}`,
@@ -4486,7 +4744,7 @@ window.__ModuleLoader__.load({
           controls: true,
           autoPlay: true,
           preload: 'metadata',
-          src: `${API}/recordings/${encodeURIComponent(playing.id)}/audio`,
+          src: `${API}/recordings/${encodeURIComponent(playing.id)}/audio?beerVault=${scope}`,
           onLoadedMetadata: e => {
             const at = Number(playing.startAt) || 0
             if (at <= 0 || seeked.current) return
@@ -4527,8 +4785,8 @@ window.__ModuleLoader__.load({
             style: { flex: '1 1 240px', minWidth: 0, maxWidth: 'none' },
             type: 'text',
             placeholder: platformNames
-              ? `或者粘贴视频链接或分享文字（${platformNames}），转出全文和摘要`
-              : '或者粘贴视频链接或分享文字，转出全文和摘要',
+              ? `或者粘贴链接或分享文字（${platformNames}），整理出全文和摘要`
+              : '或者粘贴链接或分享文字，整理出全文和摘要',
             value: videoLink,
             onChange: e => setVideoLink(e.target.value),
             'aria-label': '视频链接或分享文字',
@@ -4564,29 +4822,44 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'beer-rec-list' }, records.map(recordItem)))
     }
 
-    function BusinessPanel({ service: hostService, conversation }) {
-      const service = workbenchService(hostService)
+    function BusinessPanel({ renderSlot, SessionProvider, renderFactorySlot, onVaultChanged }) {
+      const [choosing, setChoosing] = useState(false)
+      const [editingPath, setEditingPath] = useState(false)
       const rootRef = useRef(null)
       const width = useContainerWidth(rootRef)
-      const ownedSessionId = useOwnedSession(service)
-      const owned = !!ownedSessionId
-      const contextTokens = useContextTokens(ownedSessionId)
       const [vault, setVault] = useState(null)
       const [panel, setPanel] = useState(null)
       const [tab, setTab] = useState('home')
       const [formOpen, setFormOpen] = useState(false)
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
+      const session = useBeerSession(vault?.status === 'ready' && vault.path === panel?.vaultPath ? panel : null, setError)
+      const ownedSessionId = session?.sessionId
+      const owned = !!ownedSessionId
+      const contextTokens = useContextTokens(ownedSessionId)
       const [entryPaths, setEntryPaths] = useState({}) // 录音编号 → 素材条目路径（从 sync 结果记下，打开 Obsidian 用）
       const [searchInput, setSearchInput] = useState('')
       const [searchOpen, setSearchOpen] = useState(false)
       const [settingsOpen, setSettingsOpen] = useState(false)
+      const [capabilities, setCapabilities] = useState({})
+      const readCapabilities = useCallback(async () => {
+        try { setCapabilities(await api('GET', '/capabilities')) } catch (e) {
+          if (e.code === 'vault_changed') setError(e.message)
+          setCapabilities({})
+        }
+      }, [])
+      useEffect(() => {
+        readCapabilities()
+        window.addEventListener('focus', readCapabilities)
+        return () => window.removeEventListener('focus', readCapabilities)
+      }, [readCapabilities, vault?.path])
       // 设置里保存了密钥后让顶栏的状态立即重查：换 key 让组件重新挂载。
       const [pillKeys, setPillKeys] = useState({ quota: 0, machines: 0 })
-      const onSecretSaved = useCallback(name => {
-        if (name === 'opencode-go-api-key') setPillKeys(k => ({ ...k, quota: k.quota + 1 }))
-        if (name === 'home-api-key') setPillKeys(k => ({ ...k, machines: k.machines + 1 }))
-      }, [])
+      const onSecretSaved = useCallback(async name => {
+        await readCapabilities()
+        if (name === 'opencode' || name === 'opencode-go-api-key') setPillKeys(k => ({ ...k, quota: k.quota + 1 }))
+        if (name === 'home' || name === 'home-api-key') setPillKeys(k => ({ ...k, machines: k.machines + 1 }))
+      }, [readCapabilities])
       const [openRequest, setOpenRequest] = useState(null)
       const [playRequest, setPlayRequest] = useState(null) // 搜索命中的文字稿：切到录音分页并从 playAt 开始播
       const [notice, setNotice] = useState('')
@@ -4616,6 +4889,8 @@ window.__ModuleLoader__.load({
       const load = useCallback(async () => {
         try {
           const [v, p] = await Promise.all([api('GET', '/vault'), api('GET', '/panel')])
+          if ((v.path ?? null) !== p.vaultPath) throw Error('资料库已更换，请重新打开工作台')
+          scope = p.vaultScope
           setVault(v)
           setPanel(p)
           setError('')
@@ -4624,63 +4899,44 @@ window.__ModuleLoader__.load({
       useEffect(() => { load() }, [load])
 
       // 取回录音结果：记下每条写到了哪个素材条目，并返回家里的 sync 结果。
-      const syncNow = useCallback(async () => {
-        const result = await api('POST', '/recordings/sync')
+      const syncNow = useCallback(async vaultPath => {
+        const result = await api('POST', '/recordings/sync', { vaultPath })
         const paths = {}
         for (const item of [...(result?.imported ?? []), ...(result?.skipped ?? [])]) {
-          if (item?.id && item?.path) paths[item.id] = item.path
+          if (!item?.reason && item?.id && item.path) paths[item.id] = item.path
         }
         if (Object.keys(paths).length) setEntryPaths(prev => ({ ...prev, ...paths }))
         return result
       }, [])
 
-      // Beer 打开时取回一次，之后每 60 秒一次。家里连不上时顶栏已经提示，这里不重复报错。
-      useEffect(() => {
-        if (vault?.status !== 'ready') return
-        const run = () => { syncNow().catch(() => {}) }
-        run()
-        const timer = setInterval(run, REC_SYNC_MS)
-        return () => clearInterval(timer)
-      }, [vault?.status, syncNow])
-
-      const chooseVault = async () => {
+      const chooseVault = () => setChoosing(true)
+      const manualPath = h('button', {
+        className: 'beer-btn ghost', onClick: () => setEditingPath(true), disabled: busy,
+      }, '输入路径')
+      const selectVault = async path => {
         setBusy(true)
         try {
-          const path = await pickDirectory()
-          if (!path) return null // 取消：什么都不留下
-          const v = await api('PUT', '/vault', { path })
-          setVault(v)
+          await api('PUT', '/vault', { path })
+          setEditingPath(false)
+          onVaultChanged()
           setError('')
-          return v
-        } catch (e) { setError(e.message); return null } finally { setBusy(false) }
+        } catch (e) { setError(e.message) } finally { setChoosing(false); setBusy(false) }
       }
 
-      // 「开始对话」恢复记住的会话；「新对话」（fresh）不带编号调 ensureSession，
-      // 宿主一定新建一个本工作台的会话（旧会话留在 DSH 里），再改记新编号。
-      const openChat = async ({ fresh = false } = {}) => {
+      // 不借用工作区里其他空会话的草稿。指定工作区新建，宿主决定是否授权。
+      const newChat = async () => {
         setBusy(true)
         try {
-          let v = vault
-          if (v?.status !== 'ready') { setBusy(false); v = await chooseVault(); setBusy(true) }
-          if (v?.status !== 'ready') return
-          const savedId = fresh ? undefined : panel?.sessionId || undefined
-          let result
-          try {
-            result = await service.ensureSession({ folder: v.path, sessionId: savedId })
-          } catch (e) {
-            if (!savedId) throw e
-            result = await service.ensureSession({ folder: v.path }) // 记住的会话已不在：新建
-          }
-          const sessionId = typeof result === 'string' ? result : result?.sessionId ?? result?.id
-          if (sessionId) {
-            await api('PUT', '/panel/session', { sessionId })
-            setPanel(p => p && { ...p, sessionId })
-          }
+          const path = vault.path
+          const { workspaceId, path: workspacePath } = await hostCtx.workspaces.create({ path })
+          if (workspacePath !== panel.workspacePath) throw Error('资料库位置已改变，请重新选择')
+          const sessionId = await hostCtx.sessions.create({ workspaceId })
+          await hostCtx.sessions.refresh()
+          await api('PUT', '/panel/session', { path, workspaceId, sessionId })
+          setPanel(p => ({ ...p, workspaceId, sessionId }))
           setError('')
-        } catch (e) { setError(e.message || (fresh ? '新建对话失败，请重试' : '开始对话失败，请重试')) } finally { setBusy(false) }
+        } catch (e) { setError(e.message || '新建对话失败，请重试') } finally { setBusy(false) }
       }
-      const startChat = () => openChat()
-      const newChat = () => openChat({ fresh: true })
 
       const collapsed = panel ? !!panel.chatCollapsed[tab] : tab === 'publish'
       const toggleChat = async () => {
@@ -4717,16 +4973,22 @@ window.__ModuleLoader__.load({
 
       // 把一段文字放进宿主对话草稿；会话还没准备好时重试几次，最后退回剪贴板。
       const attachToConversation = useCallback(async text => {
-        const sessionId = panel?.sessionId || currentSessionId(service)
+        const sessionId = ownedSessionId
+        if (sessionId) {
+          try { await api('GET', '/capabilities') } catch (e) {
+            setError(e.message)
+            return 'failed'
+          }
+        }
         for (let attempt = 0; attempt < 3 && sessionId; attempt++) {
-          const input = conversationInputOf(service, sessionId)
+          const input = conversationInputOf(sessionId)
           if (input) {
             try { appendToDraft(input, text); return 'draft' } catch {}
           }
           await new Promise(resolve => setTimeout(resolve, 400))
         }
         return (await copyText(text)) ? 'clipboard' : 'failed'
-      }, [panel?.sessionId, service])
+      }, [ownedSessionId])
 
       // 首页快速添加旁的「在对话里说」：只放进草稿，不发送、不自动问 AI。
       const sayInChat = useCallback(async text => {
@@ -4757,7 +5019,7 @@ window.__ModuleLoader__.load({
       const askAI = async query => {
         const q = (query || '').trim()
         if (!q) { notify('先输入要找的内容。'); return }
-        const prompt = `在 Obsidian 库里按意思找：「${q}」。先读相关文件再回答，列出文件路径和命中的原话。`
+        const prompt = `在当前资料库里按意思找：「${q}」。先读相关文件再回答，列出文件路径和命中的原话。`
         const result = await attachToConversation(prompt)
         notify(result === 'draft' ? '已把问题附到对话草稿。'
           : result === 'clipboard' ? '已复制问题到剪贴板；先点「开始对话」再粘贴。'
@@ -4786,14 +5048,15 @@ window.__ModuleLoader__.load({
         setOpenRequest({ tabId: 'articles', path, nonce: Date.now() + Math.random() })
       }
 
-      // 首页的编辑冲突：按路径找到能打开它的分页（文章 / 素材 / 选题简报 / 自定义分页），
+      // 首页的编辑冲突：按路径找到能打开它的分页（文章 / 素材 / 选题简报 / 未知之境 / 自定义分页），
       // 切过去并让那个分页打开这份文件；找不到分页时回首页并提示用顶栏搜索。
       const openConflict = path => {
         const fixed = path.startsWith('内容库/文章/') ? 'articles'
           : path.startsWith('内容库/素材/') ? 'materials'
             : path.startsWith('内容库/选题简报/') ? 'topics'
-              : path.startsWith('内容库/规则/') ? 'rules'
-                : null
+              : path.startsWith('内容库/未知之境/') ? 'unknown'
+                : path.startsWith('内容库/规则/') ? 'rules'
+                  : null
         const custom = fixed ? null : tabs.find(t => t.folder && (path === t.folder || path.startsWith(t.folder + '/')))
         const tabId = fixed ?? custom?.id
         if (!tabId) {
@@ -4801,7 +5064,7 @@ window.__ModuleLoader__.load({
           return
         }
         setTab(tabId)
-        if (tabId !== 'topics' && tabId !== 'rules') setOpenRequest({ tabId, path, nonce: Date.now() + Math.random() })
+        if (tabId !== 'topics' && tabId !== 'unknown' && tabId !== 'rules') setOpenRequest({ tabId, path, nonce: Date.now() + Math.random() })
       }
 
       const vaultReady = vault?.status === 'ready'
@@ -4809,11 +5072,11 @@ window.__ModuleLoader__.load({
       if (!vault) content = h('div', { className: 'beer-muted' }, '加载中…')
       else if (!vaultReady) {
         content = h('div', { className: 'beer-card' },
-          h('h2', null, vault.status === 'missing' ? '之前选的 Obsidian 库找不到了' : '选择你的 Obsidian 库'),
+          h('h2', null, vault.status === 'missing' ? '之前选的资料库找不到了' : '选择资料库文件夹'),
           h('p', { className: 'beer-muted' }, vault.status === 'missing'
             ? `原来的位置：${vault.path}。请重新选择，Beer 不会自动新建文件夹。`
-            : 'Beer 的所有分页都读写这个库。选一次之后会记住；取消不会留下任何东西。'),
-          h('button', { className: 'beer-btn pri', onClick: chooseVault, disabled: busy }, '选择 Obsidian 库…'))
+            : '选择一个空文件夹或已有的 Obsidian 库。素材、日程和文章都保存在这里，之后可以更换。'),
+          h('button', { className: 'beer-btn pri', onClick: chooseVault, disabled: busy }, '选择文件夹…'), manualPath)
       } else if (current?.id === 'home') {
         content = h(HomeView, {
           key: `${vault.path}|home`,
@@ -4827,22 +5090,35 @@ window.__ModuleLoader__.load({
         })
       } else if (current?.id === 'topics') {
         content = h(TopicsView, {
-          key: `${vault.path}|topics`, service, panel,
+          key: `${vault.path}|topics`,
           onError: setError,
           onOpenArticles: openArticle,
         })
+      } else if (current?.id === 'unknown') {
+        content = h(UnknownView, {
+          key: `${vault.path}|unknown`,
+          narrow: width - chatWidth < 700,
+          onError: setError,
+        })
       } else if (current?.id === 'materials') {
         content = h(MaterialsView, {
-          key: `${vault.path}|materials`,
+          key: `${vault.path}|materials`, capabilities, notify, vaultPath: vault.path,
           narrow: width - chatWidth < 640,
           onError: setError,
           openRequest: openRequest && openRequest.tabId === 'materials' ? openRequest : null,
         })
       } else if (current?.id === 'recordings') {
-        content = h(RecordingsView, {
-          key: vault.path, vaultPath: vault.path, syncNow, entryPaths,
-          playRequest, onPlayHandled: clearPlayRequest,
-        })
+        content = !capabilities.home
+          ? h('div', { className: 'beer-card' },
+            h('h2', null, '录音与图文'),
+            h('p', null, '连接 Home 后可提交录音、平台链接，查看任务进度并取回结果。已保存的文字稿和原图仍在素材里。'),
+            h('div', { className: 'beer-rowo' },
+              h('button', { className: 'beer-btn pri', onClick: () => setSettingsOpen(true) }, '设置 Home'),
+              h('button', { className: 'beer-btn', onClick: () => setTab('materials') }, '查看素材')))
+          : h(RecordingsView, {
+            key: vault.path, vaultPath: vault.path, syncNow, entryPaths,
+            playRequest, onPlayHandled: clearPlayRequest,
+          })
       } else if (current?.id === 'trash') {
         content = h(TrashView, {
           key: `${vault.path}|trash`,
@@ -4851,7 +5127,7 @@ window.__ModuleLoader__.load({
         })
       } else if (current?.id === 'articles') {
         content = h(ArticlesView, {
-          key: `${vault.path}|articles`, service, panel,
+          key: `${vault.path}|articles`, sessionId: ownedSessionId,
           narrow: width - chatWidth < 700, onError: setError,
           openRequest: openRequest && openRequest.tabId === 'articles' ? openRequest : null,
         })
@@ -4894,8 +5170,8 @@ window.__ModuleLoader__.load({
       }
 
       const chatEmpty = !owned && h('div', { className: 'beer-chat-empty' },
-        h('div', { className: 'beer-muted' }, '需要 AI 帮忙时再开始对话。'),
-        h('button', { className: 'beer-btn pri', onClick: startChat, disabled: busy }, panel?.sessionId ? '继续对话' : '开始对话'))
+        h('div', { className: 'beer-muted' }, vaultReady ? '开始对话后，DSH 会将这个文件夹用作 AI 工作区。' : '选择资料库后即可开始对话。'),
+        vaultReady && h('button', { className: 'beer-btn pri', onClick: newChat, disabled: busy }, '开始对话'))
       const chatLong = owned && contextTokens != null && contextTokens >= LONG_CHAT_TOKENS
         && h('div', { className: 'beer-chat-long', role: 'status' }, '对话已经很长，可以点「新对话」新开。')
 
@@ -4910,28 +5186,29 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'beer', ref: rootRef },
         h('style', null, CSS),
-        h('header', { 'data-dsh-workbench-toolbar': '', className: 'beer-top' },
+        h('header', { 'data-window-drag': '', className: 'beer-top' },
           h('span', { className: 'beer-ttl' }, 'Beer'),
           h('input', {
             ref: searchRef,
             className: 'beer-search',
             value: searchInput,
-            placeholder: `搜索整个 Obsidian 库 ${SEARCH_KEY}`,
-            'aria-label': '搜索整个 Obsidian 库',
+            placeholder: `搜索整个资料库 ${SEARCH_KEY}`,
+            'aria-label': '搜索资料库',
             onChange: e => setSearchInput(e.target.value),
             onKeyDown: e => {
               if (e.key === 'Enter' && !e.nativeEvent?.isComposing) { e.preventDefault(); setSearchOpen(true) }
             },
           }),
-          h(MachinePill, { key: 'machines-' + pillKeys.machines }),
-          h(QuotaPill, { key: 'quota-' + pillKeys.quota }),
+          capabilities.home && h(MachinePill, { key: 'machines-' + pillKeys.machines }),
+          capabilities.opencode && h(QuotaPill, { key: 'quota-' + pillKeys.quota }),
           h('button', {
             type: 'button', className: 'beer-gear', onClick: () => setSettingsOpen(true),
-            title: '设置：填写钥匙串密钥', 'aria-label': '设置', 'aria-expanded': settingsOpen,
+            title: '设置连接和自动任务', 'aria-label': '设置', 'aria-expanded': settingsOpen,
           }, '⚙'),
           h('div', { className: 'beer-vault' },
-            vaultReady && h('span', { title: vault.path }, vault.path),
-            vaultReady && h('button', { className: 'beer-btn ghost', onClick: chooseVault, disabled: busy }, '更换库'))),
+            vaultReady && h('span', { title: vault.path }, vault.path.split(/[\\/]/).pop() || vault.path),
+            vaultReady && h('button', { className: 'beer-btn ghost', onClick: chooseVault, disabled: busy }, '更换库'),
+            vaultReady && manualPath)),
         error && h('div', { className: 'beer-err', role: 'alert' }, error),
         notice && h('div', { className: 'beer-toast', role: 'status' }, notice),
         h('div', { className: 'beer-body' },
@@ -4946,7 +5223,7 @@ window.__ModuleLoader__.load({
                 title: '添加自定义分页', 'aria-label': '添加自定义分页',
               }, '＋')),
             formOpen && h(TabForm, { onCreate: createTab, onCancel: () => setFormOpen(false) }),
-            h('div', { className: 'beer-content' }, content)),
+            h('div', { className: 'beer-content' }, h(Connections.Provider, { value: capabilities }, content))),
           h('aside', { className: 'beer-chat' + (collapsed ? ' mini' : ''), style: { width: chatWidth } },
             h('div', { className: 'beer-chat-hd' },
               h('button', { className: 'beer-btn ghost', onClick: toggleChat, 'aria-label': collapsed ? '展开对话栏' : '收起对话栏' }, collapsed ? '⇤' : '⇥ 收起'),
@@ -4960,28 +5237,82 @@ window.__ModuleLoader__.load({
             h('div', { className: 'beer-chat-mount', style: { display: collapsed ? 'none' : 'flex' } },
               chatEmpty,
               chatLong,
-              conversation))),
-        settingsOpen && h(SettingsOverlay, { onClose: () => setSettingsOpen(false), onSaved: onSecretSaved }),
+              session && h(SessionProvider, { key: ownedSessionId, session }, renderSlot('beer.chat', {}))))),
+        editingPath && h('div', { className: 'beer-overlay', onKeyDown: e => {
+          if (e.key === 'Escape') setEditingPath(false)
+        } }, h('div', { className: 'beer-modal', role: 'dialog', 'aria-label': '打开资料库' },
+          h('form', { className: 'beer-searchhd', onSubmit: e => {
+            e.preventDefault()
+            if (!busy) selectVault(e.currentTarget.elements.path.value)
+          } },
+          h('input', { name: 'path', required: true, autoFocus: true, autoComplete: 'off',
+            placeholder: '输入已有文件夹的绝对路径', 'aria-label': '资料库绝对路径' }),
+          h('button', { className: 'beer-btn ghost', type: 'button', onClick: () => setEditingPath(false) }, '取消'),
+          h('button', { className: 'beer-btn pri', disabled: busy }, '打开文件夹')),
+          error && h('div', { className: 'beer-err', role: 'alert' }, error))),
+        renderFactorySlot('directory.browser', {
+          open: choosing, busy, onPicked: selectVault, onCancel: () => setChoosing(false),
+          onError: message => { setChoosing(false); setError(message) },
+        }, { fallback: choosing && h('div', { className: 'beer-err', role: 'alert' }, '当前宿主未提供目录选择器') }),
+        settingsOpen && h(SettingsOverlay, { vaultPath: vaultReady ? vault.path : undefined, onClose: () => setSettingsOpen(false), onSaved: onSecretSaved }),
         searchOpen && h(SearchOverlay, {
           initialQuery: searchInput,
           onClose: () => setSearchOpen(false),
           onOpen: openHit,
           onAttach: attachHit,
           onAskAI: askAI,
-          onPlayFrom: playFromHit,
+          onPlayFrom: capabilities.home ? playFromHit : undefined,
         }))
+    }
+
+    return BusinessPanel
+  }
+
+  function factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    let hostCtx
+    const freshPanel = () => createBusinessPanel(React, hostCtx)
+
+    function Panel(props) {
+      const [BoundPanel, reset] = React.useState(freshPanel)
+      return h('div', { style: { display: 'flex', height: '100%', width: '100%', minWidth: 0 } },
+        h(BoundPanel, { ...props, onVaultChanged: () => reset(freshPanel) }))
+    }
+
+    function ChatView({ renderSlot }) {
+      return renderSlot('conversation.session', { view: 'chat' })
+    }
+
+    function Chat({ renderFactorySlot }) {
+      // 工作区由资料库决定，使用持续显示输入区的会话视图，避免空白页的切换工作区入口。
+      return renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false },
+        { slots: { views: ChatView } })
+    }
+
+    function BeerIcon() {
+      return h('svg', {
+        width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, h('path', { d: 'M4 8h13v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM17 10h2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-2M4 8a3 3 0 0 1 3-5 4 4 0 0 1 7 1 2.5 2.5 0 0 1 3 4M8 12v5m5-5v5' }))
     }
 
     function apply(ctx) {
       hostCtx = ctx
-      ctx.effect(() => ctx.desktopWorkbenches.register({
-        title: 'Beer',
-        description: '录音、素材、选题、文章、发布都在这里完成，内容落在你的 Obsidian 库',
-        customFrame: true,
-        headerLayout: 'compact',
-      }, BusinessPanel))
+      const { slots } = ctx
+      slots.inject('main', function* () {
+        yield slots.register({
+          name: 'main', key: 'beer', children: { 'beer.chat': { kind: 'single', scope: 'session' } },
+        }, Panel)
+        yield slots.register({ name: 'beer.chat' }, Chat)
+        yield slots.inject('sidebar.panellist', () => slots.register({
+          name: 'sidebar.panellist', id: 'beer', label: 'Beer', order: 20,
+        }, BeerIcon))
+      })
     }
 
-    return { apply, inject: ['desktopWorkbenches', 'sessions'] }
-  },
-})
+    return { apply, inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace'] }
+  }
+
+  window.__ModuleLoader__.load({ id: 'beer-workbench', factory })
+})()

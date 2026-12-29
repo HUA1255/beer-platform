@@ -126,8 +126,8 @@ test('POST /schedule/quick-add：明天 14:00 → 写成带时刻的事件行', 
   assert.equal(res.body.item.time, '14:00')
 
   const content = await readFile(join(beer.vault, SCHEDULE_PATH), 'utf8')
-  // #56：快速添加识别出时刻时也走同一条建提醒链路，默认 remind=default。
-  assert.equal(content, `- [ ] 14:00 和编辑开会 %%beer id=${res.body.item.id} src=快速添加 remind=default%% 📅 2026-11-13\n`)
+  // #56：快速添加识别出时刻时也走同一条建提醒链路，未配置发信服务时默认不提醒。
+  assert.equal(content, `- [ ] 14:00 和编辑开会 %%beer id=${res.body.item.id} src=快速添加 remind=off%% 📅 2026-11-13\n`)
 })
 
 test('POST /schedule/quick-add：没提日期也保存，在「全部」和没排期分组里能看到', async t => {

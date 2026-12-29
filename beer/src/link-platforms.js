@@ -17,13 +17,9 @@ export const BUILTIN_PLATFORMS = Object.freeze([
   { key: 'x', name: 'X', hosts: ['x.com', 'twitter.com'], path: '^/[A-Za-z0-9_]+/status/[0-9]+/?$' },
   { key: 'zhihu', name: '知乎', hosts: ['zhihu.com'], path: '^/zvideo/[0-9]+(/|$)' },
   { key: 'xiaohongshu', name: '小红书', hosts: ['xiaohongshu.com', 'rednote.com', 'xhslink.com', 'xhslink.cn'], path: null },
+  // 公众号单篇文章（#97）：/s/<短 ID> 或 /s?__biz=...；主页、合集不交给家里
+  { key: 'wechat', name: '公众号', hosts: ['mp.weixin.qq.com'], path: '^/s(/[A-Za-z0-9_-]+)?/?$' },
 ])
-
-/**
- * 家里把这些错误码交回 Beer（#64）：不可重试，按清单以外的链接处理。
- * 小红书图文笔记的 UNSUPPORTED_NOTE_KIND 在 #65 去掉了：家里自己抓取，写成「图文」条目。
- */
-export const HANDBACK_CODES = Object.freeze(['NO_VIDEO_IN_POST'])
 
 const FETCH_TIMEOUT_MS = 3_000
 const RETRY_MS = 5 * 60 * 1000
@@ -31,9 +27,10 @@ const caches = new WeakMap()
 
 /** 当前清单：家里读到过就用家里的，否则用内置的（失败后 RETRY_MS 内不再打扰家里）。 */
 export async function linkPlatforms(ctx) {
+  if (!ctx.capabilities.home) return BUILTIN_PLATFORMS
   let cache = caches.get(ctx)
-  if (!cache) {
-    cache = { list: null, failedAt: 0, inflight: null }
+  if (!cache || cache.base !== ctx.config.homeApiBase) {
+    cache = { base: ctx.config.homeApiBase, list: null, failedAt: 0, inflight: null }
     caches.set(ctx, cache)
   }
   if (cache.list) return cache.list

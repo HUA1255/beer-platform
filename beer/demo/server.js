@@ -1,24 +1,28 @@
-// 演示模式：不装 DSH Desktop，也能在浏览器里看到 Beer 的真实面板。
+// 演示模式：不装 DeepSeek Harness，也能在浏览器里看到 Beer 的真实面板。
 //
 //   npm run demo            → http://127.0.0.1:4173
 //
-// 后端是真的 Beer（createBeerHandler，和 DSH Desktop 里跑的是同一份代码），读写一个现建的示例库；
+// 后端是真的 Beer（createBeerHandler，和 DSH 里跑的是同一份代码），读写一个现建的示例库；
 // 家里服务、opencode go 模型和限额接口用 demoFetch 模拟，返回固定的示例数据。
 // 宿主（React、工作台注册、AI 对话）由 demo/index.html 里的小垫片提供。
 //
-// 环境变量：DEMO_PORT（默认 4173）、DEMO_VAULT（示例库位置，默认系统临时目录下的 Beer 示例库，每次启动重建）。
+// DEMO_PORT 默认 4173，0 表示自动选端口。每次启动使用独立临时目录。
 import { createServer } from 'node:http'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createBeerContext, createBeerHandler } from '../src/app.js'
+import { secretAccount } from '../src/services.js'
+import { BUILTIN_PLATFORMS } from '../src/link-platforms.js'
 import { demoArticlePath, demoVault } from './vault.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const port = Number(process.env.DEMO_PORT || 4173)
-const vaultDir = process.env.DEMO_VAULT || join(tmpdir(), 'Beer 示例库')
-const dataDir = join(tmpdir(), 'beer-demo-data')
+if (process.env.DEMO_VAULT !== undefined) throw new Error('演示模式只使用临时文件夹，请取消设置 DEMO_VAULT')
+const sandbox = await realpath(await mkdtemp(join(tmpdir(), 'beer-demo-')))
+const vaultDir = join(sandbox, 'Beer 示例库')
+const dataDir = join(sandbox, 'data')
 
 const HOME = 'http://home.demo'
 const OPENCODE = 'http://opencode.demo'
@@ -47,6 +51,15 @@ const transcripts = {
 }
 
 function homeRoute(method, path) {
+  if (method === 'GET' && path === '/links/platforms') return { platforms: BUILTIN_PLATFORMS }
+  if (method === 'POST' && path === '/essays') return { id: 'demo-essay' }
+  if (path === '/essays/demo-essay') return {
+    status: 'succeeded', result: {
+      title: '演示文章 · 一次散步里的三个问题',
+      markdown: '走出熟悉的街区，记下三个没想过的问题。回家翻一翻旧笔记，哪一个值得继续写？\n\n这是示例内容，没有调用检索或模型服务。',
+      references: [],
+    },
+  }
   if (method === 'GET' && path === '/health') {
     return { ok: true, machines: { mac_mini: { online: true }, windows: { online: true }, nas: { online: true } } }
   }
@@ -69,9 +82,9 @@ function homeRoute(method, path) {
 
 const BRIEF_ANGLES = {
   angles: [
-    { title: '为什么我把灵感先丢进素材库，而不是直接写', why: '口述录音里反复提到「攒够三条再动笔」，读者也在问怎么积累选题', materials: ['内容库/素材/2026-11-09-口述-关于慢写作/index.md'] },
-    { title: '十年个人知识管理，留下来的只有三个习惯', why: '讲座文字稿信息量大，适合整理成一篇清单式长文', materials: ['内容库/素材/2026-11-08-讲座-个人知识管理的十年/index.md'] },
-    { title: '把 Obsidian 当成写作流水线的起点', why: '两篇收藏的文章都在讨论「笔记 → 文章」的转化，可以写自己的做法', materials: ['内容库/素材/2026-11-07-从笔记到文章/index.md'] },
+    { title: '为什么我把灵感先丢进素材库，而不是直接写', why: '口述录音里反复提到「攒够三条再动笔」，读者也在问怎么积累选题', materials: ['读者留言：你的选题都从哪来？'] },
+    { title: '十年个人知识管理，留下来的只有三个习惯', why: '讲座文字稿信息量大，适合整理成一篇清单式长文', materials: ['讲座-个人知识管理的十年'] },
+    { title: '把 Obsidian 当成写作流水线的起点', why: '两篇收藏的文章都在讨论「笔记 → 文章」的转化，可以写自己的做法', materials: ['从笔记到文章：一条可复用的流水线'] },
   ],
 }
 
@@ -118,8 +131,6 @@ async function demoFetch(input, init = {}) {
 
 // ---- 启动 ----
 
-await rm(vaultDir, { recursive: true, force: true })
-await rm(dataDir, { recursive: true, force: true })
 for (const [rel, content] of Object.entries(demoVault())) {
   const file = join(vaultDir, rel)
   await mkdir(dirname(file), { recursive: true })
@@ -127,7 +138,10 @@ for (const [rel, content] of Object.entries(demoVault())) {
 }
 await mkdir(dataDir, { recursive: true })
 
-const secrets = { 'home-api-key': 'demo', 'opencode-go-api-key': 'demo' }
+const secrets = {
+  [secretAccount('home-api-key', HOME)]: 'demo',
+  [secretAccount('opencode-go-api-key', OPENCODE)]: 'demo',
+}
 // 演示时钟：从当天 14:20 起走，不管几点打开，首页日程看起来都一样（上午的会已结束、下午还有一件）
 const demoStart = new Date()
 demoStart.setHours(14, 20, 0, 0)
@@ -135,9 +149,11 @@ const clockShift = demoStart.getTime() - Date.now()
 const context = createBeerContext({
   config: { root: dataDir, homeApiBase: HOME, opencodeGoBase: OPENCODE },
   now: () => new Date(Date.now() + clockShift),
-  secrets: { get: async name => secrets[name], set: async (name, value) => { secrets[name] = value } },
+  secrets: { get: async name => secrets[name] },
   fetch: demoFetch,
+  lookup: async () => [],
 })
+await context.services.selectVault(vaultDir)
 const beer = createBeerHandler({ context })
 
 const STATIC = {
@@ -146,21 +162,41 @@ const STATIC = {
 }
 
 const server = createServer(async (req, res) => {
-  const path = new URL(req.url, 'http://x').pathname
+  const host = '127.0.0.1:' + server.address().port
+  if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host)) {
+    return res.writeHead(403).end()
+  }
+  let path
+  try { path = new URL(req.url, 'http://beer.local').pathname.replace(/\/+/g, '/').replace(/\/$/, '') || '/' }
+  catch { return res.writeHead(400).end() }
+  // 仅在示例库里操作。文件导入会读取本机文件，上传录音会绕过 demoFetch。
+  if (req.method !== 'GET' && (
+    path === '/api/beer/vault' || path.startsWith('/api/beer/settings/') ||
+    path === '/api/beer/materials/import/file' || path === '/api/beer/recordings'
+  )) {
+    res.writeHead(403, { 'content-type': 'application/json' })
+    return res.end(JSON.stringify({ error: { message: '演示模式固定使用示例库和模拟服务，不支持导入文件或上传录音' } }))
+  }
   if (path.startsWith('/api/beer')) return beer(req, res)
   const hit = STATIC[path]
   if (!hit) { res.writeHead(404).end(); return }
-  res.writeHead(200, { 'content-type': hit[1], 'cache-control': 'no-cache' })
+  res.writeHead(200, {
+    'content-type': hit[1], 'cache-control': 'no-cache',
+    'content-security-policy': "connect-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'",
+  })
   res.end(await readFile(join(here, hit[0])))
 })
 
 server.listen(port, '127.0.0.1', async () => {
-  // 先替用户选好示例库，打开就是有内容的样子
-  const call = (method, path, body) => fetch(`http://127.0.0.1:${port}/api/beer${path}`, {
-    method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-  })
-  await call('PUT', '/vault', { path: vaultDir })
+  const url = 'http://127.0.0.1:' + server.address().port
+  const call = async (method, path, body) => {
+    const res = await fetch(url + '/api/beer' + path, {
+      method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    if (!res.ok) throw new Error(`初始化演示失败 ${path} (${res.status})`)
+  }
+  await call('PUT', '/panel/session', { path: vaultDir, workspaceId: 'demo', sessionId: 'demo-session' })
   // 给成稿生成知乎、小红书版本，发布分页就有多平台对照可看
   await call('POST', '/articles/versions/generate', { path: demoArticlePath() })
-  console.log(`Beer 演示模式：http://127.0.0.1:${port}\n示例库：${vaultDir}`)
+  console.log(`Beer 演示模式：${url}\n示例库：${vaultDir}`)
 })

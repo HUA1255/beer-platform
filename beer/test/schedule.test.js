@@ -279,7 +279,7 @@ test('新建日程：写进库根 日程.md，Beer 字段在 Tasks 字段前面�
   assert.match(created.body.item.id, /^[0-9a-f]{10}$/)
 
   const content = await readFile(join(beer.vault, SCHEDULE), 'utf8')
-  assert.equal(content, `- [ ] 14:00–15:00 某公司一面 #面试 %%beer id=${created.body.item.id} src=对话 remind=default%% 📅 2026-11-18\n`)
+  assert.equal(content, `- [ ] 14:00–15:00 某公司一面 #面试 %%beer id=${created.body.item.id} src=对话 remind=off%% 📅 2026-11-18\n`)
 
   const list = (await beer.api('GET', '/schedule')).body
   const item = list.groups.find(group => group.key === 'later').items[0]

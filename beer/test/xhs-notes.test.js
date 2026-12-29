@@ -2,7 +2,7 @@
 // index.md（属性 + 摘要）、原文.md（正文加图上文字）、原图（经家里下载）；混合笔记另有 transcript.md / .srt。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBeer, startFake, listFiles } from './helpers/beer.js'
 
@@ -33,7 +33,7 @@ function transcriptOf(over = {}, note = {}) {
     source: { title: '周末散步', author: '小林', platform: 'xiaohongshu', page_url: NOTE_URL },
     image_text: '## 图 1\n文字：江边的风',
     note: {
-      kind: 'image', note_id: '68a1', canonical_url: NOTE_URL, title: '周末散步', desc: '周末去江边散步。',
+      kind: 'image', note_id: '68a1b2c3d4e5f60718293a4b', canonical_url: NOTE_URL, title: '周末散步', desc: '周末去江边散步。',
       author: '小林', author_id: 'u1', published_at: '2025-11-24T16:00:00+00:00', tags: ['散步', '城市'],
       counts: { liked: 1200, collected: 34, commented: 5, shared: 3 },
       files: [
@@ -125,7 +125,7 @@ test('取回图文笔记：写成「图文」条目，带属性、摘要、原�
 test('取回混合笔记：一个条目，另有 transcript.md / transcript.srt', async t => {
   const fake = await home(t, {
     view: noteView({ note_kind: 'mixed' }),
-    transcript: transcriptOf({ markdown: '**说话人 1** [00:00]\n大家好', srt: '1\n00:00:00,000 --> 00:00:01,000\n大家好\n' },
+    transcript: transcriptOf({ source_verified: true, source: { type: 'direct', page_url: NOTE_URL }, markdown: '**说话人 1** [00:00]\n大家好', srt: '1\n00:00:00,000 --> 00:00:01,000\n大家好\n' },
       { kind: 'mixed' }),
   })
   const beer = await start(t, fake)
@@ -136,11 +136,14 @@ test('取回混合笔记：一个条目，另有 transcript.md / transcript.srt'
   assert.match(await readFile(join(beer.vault, ENTRY, 'index.md'), 'utf8'), /^类型: 图文$/m)
 })
 
-test('取回：家里已经没有的原图跳过，条目照样写', async t => {
+test('取回：缺一张原图也不写半条素材，不确认入库', async t => {
   const fake = await home(t, { files: { f2: { status: 404, body: { detail: '没了', error_code: 'FILE_NOT_FOUND' } } } })
   const beer = await start(t, fake)
-  await beer.api('POST', '/recordings/sync')
-  assert.deepEqual(await entryFiles(beer.vault), [`${ENTRY}/01.jpg`, `${ENTRY}/index.md`, `${ENTRY}/原文.md`])
+  const res = await beer.api('POST', '/recordings/sync')
+  assert.deepEqual(res.body.imported, [])
+  assert.equal(res.body.skipped[0].missing, '02.webp')
+  assert.deepEqual(await listFiles(beer.vault), [])
+  assert.ok(!fake.requests.some(r => r.method === 'POST'))
 })
 
 test('取回：取原图时家里出错（5xx）整条先不写，也不确认入库', async t => {
@@ -152,8 +155,8 @@ test('取回：取原图时家里出错（5xx）整条先不写，也不确认�
   assert.ok(!fake.requests.some(r => r.method === 'POST'))
 })
 
-test('取回：没有正文、没有图上文字时原文.md 写明', async t => {
-  const fake = await home(t, { transcript: transcriptOf({ image_text: '' }, { desc: '', files: [] }) })
+test('取回：图片齐全且原帖确实没有文字时原文.md 写明', async t => {
+  const fake = await home(t, { transcript: transcriptOf({ image_text: '' }, { desc: '' }) })
   const beer = await start(t, fake)
   await beer.api('POST', '/recordings/sync')
   const original = await readFile(join(beer.vault, ENTRY, '原文.md'), 'utf8')
@@ -179,4 +182,69 @@ test('重新总结图文条目：只改 摘要类型 和正文，类型仍是「
   assert.match(index, /^类型: 图文$/m)
   assert.match(index, /^摘要类型: 口述灵感$/m)
   assert.match(index, /新的摘要/)
+})
+
+test('图文：存在缺失或冲突的清单、正文、图片时，整条留在 Home 待处理', async t => {
+  const transcript = transcriptOf()
+  const [a, b] = transcript.note.files
+  const fake = await home(t, { transcript })
+  const beer = await start(t, fake)
+  for (const [missing, note] of [
+    ['manifest', { manifest_incomplete: true }],
+    ['manifest', { files: [] }],
+    ['manifest', { files: [a, a] }],
+    ['manifest', { files: [a, { ...b, filename: '01.JPG' }] }],
+    ['原文.md', { desc: null }],
+    ['01.jpg', { files: [{ ...a, size_bytes: 10 }] }],
+    ['01.jpg', { files: [{ ...a, content_type: 'image/png' }] }],
+    ['01.jpg', { files: [{ ...a, sha256: '0'.repeat(64) }] }],
+  ]) {
+    transcript.note = transcriptOf({}, note).note
+    const result = await beer.api('POST', '/recordings/sync')
+    assert.equal(result.body.skipped[0]?.missing, missing, JSON.stringify(note))
+    assert.deepEqual(await listFiles(beer.vault), [])
+  }
+  assert.ok(!fake.requests.some(r => r.method === 'POST'))
+})
+
+test('图文：重启后只补齐核实过的缺图，保留原文修改和已有图片', async t => {
+  const fake = await home(t)
+  const beer = await start(t, fake)
+  const sync = beer => beer.api('POST', '/recordings/sync')
+  await sync(beer)
+  const stored = () => fake.requests.filter(r => r.method === 'POST').length
+  const next = await beer.restart()
+  const photo = join(beer.vault, ENTRY, '01.jpg')
+  await unlink(photo)
+  const retry = await sync(next)
+  assert.deepEqual(retry.body.imported, [])
+  assert.equal(retry.body.skipped[0].reason, undefined)
+  assert.deepEqual(await readFile(photo), JPG)
+  assert.equal(stored(), 2)
+  await writeFile(photo, '已经编辑')
+  assert.equal((await sync(next)).body.skipped[0].missing, '01.jpg')
+  assert.equal(await readFile(photo, 'utf8'), '已经编辑')
+  await writeFile(join(beer.vault, ENTRY, '原文.md'), '编辑后的原文')
+  await unlink(photo)
+  assert.equal((await sync(next)).body.skipped[0].missing, '原文.md')
+  assert.equal(await readFile(join(beer.vault, ENTRY, '原文.md'), 'utf8'), '编辑后的原文')
+  assert.equal(stored(), 2)
+  assert.deepEqual((await listFiles(beer.vault)).filter(p => p.endsWith('/index.md')), [ENTRY + '/index.md'])
+})
+
+test('图文：解析页面和采集笔记的地址、编号、平台必须匹配', async t => {
+  const transcript = transcriptOf()
+  const fake = await home(t, { transcript })
+  const beer = await start(t, fake)
+  for (const note of [
+    { note_id: 'other' },
+    { canonical_url: NOTE_URL + '2' },
+    { platform: 'x' },
+  ]) {
+    transcript.note = transcriptOf({}, note).note
+    const result = await beer.api('POST', '/recordings/sync')
+    assert.equal(result.body.skipped[0]?.missing, 'source')
+  }
+  assert.deepEqual(await listFiles(beer.vault), [])
+  assert.ok(!fake.requests.some(r => r.method === 'POST'))
 })

@@ -16,6 +16,7 @@ import * as materials from './materials.js'
 import * as materialImport from './material-import.js'
 import * as versions from './versions.js'
 import * as topics from './topics.js'
+import * as unknown from './unknown.js'
 import * as publish from './publish.js'
 import * as publishPackages from './publish-packages.js'
 import * as rules from './rules.js'
@@ -39,6 +40,7 @@ export const modules = [
   materialImport.register,
   versions.register,
   topics.register,
+  unknown.register,
   publish.register,
   publishPackages.register,
   rules.register,

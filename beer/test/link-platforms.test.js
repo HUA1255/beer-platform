@@ -1,14 +1,14 @@
 // 平台清单和通用链接入口（#64）：内置清单 = 家里清单的离线副本，和家里用同一组样例链接
-// （home/tests/fixtures/link_platforms.json）；从分享文字里取链接；家里交回的链接按普通链接存。
+// （test/fixtures/link_platforms.json）；从分享文字里取链接。家里交回链接（#64 的 NO_VIDEO_IN_POST）在 #97 去掉了。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBeer, startFake, listFiles } from './helpers/beer.js'
-import { BUILTIN_PLATFORMS, HANDBACK_CODES, firstLinkOf, matchPlatform, validPlatforms } from '../src/link-platforms.js'
+import { BUILTIN_PLATFORMS, firstLinkOf, matchPlatform, validPlatforms } from '../src/link-platforms.js'
 import { createSaveMaterialTool, formatVideoSubmission, saveMaterial } from '../src/modules/material-import.js'
 
-const FIXTURE = JSON.parse(await readFile(new URL('../../home/tests/fixtures/link_platforms.json', import.meta.url), 'utf8'))
+const FIXTURE = JSON.parse(await readFile(new URL('./fixtures/link_platforms.json', import.meta.url), 'utf8'))
 const HOME_KEY = 'home-key-1'
 const NOW = () => new Date(2026, 10, 26, 12, 0, 0)
 const SHARE_TEXT = '46 周末散步 发布了一篇小红书笔记，快来看吧！ 😆 AbCdEf 😆 http://xhslink.com/a/AbCdEf，复制本条信息，打开【小红书】App查看精彩内容！'
@@ -82,10 +82,6 @@ test('从分享文字里取第一个链接', () => {
   assert.equal(firstLinkOf(undefined), null)
 })
 
-test('家里退回 Beer 的错误码：只剩没有视频的 X 帖子（小红书图文笔记 #65 起由家里抓取）', () => {
-  assert.deepEqual([...HANDBACK_CODES], ['NO_VIDEO_IN_POST'])
-})
-
 // ---- 读家里的清单 ----
 
 test('第一次用到时读家里的清单并缓存；面板从 /links/platforms 拿到同一份', async t => {
@@ -119,7 +115,7 @@ test('家里没有清单接口（旧版本）时用内置清单，5 分钟内不
 test('小红书整段分享文字：取出链接交给家里 POST /links', async t => {
   const fake = await home(t)
   const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages) })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url, webCapture: true }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages) })
 
   const res = await beer.api('POST', '/materials/import/url', { url: SHARE_TEXT })
   assert.equal(res.status, 202)
@@ -140,7 +136,7 @@ test('X 单条帖子、知乎 zvideo 交给家里', async t => {
 test('知乎文章、知乎回答、X 主页不交给家里，照普通链接抓正文', async t => {
   const fake = await home(t)
   const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url, webCapture: true }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
   const urls = ['https://zhuanlan.zhihu.com/p/123', 'https://www.zhihu.com/question/1/answer/2', 'https://x.com/jack']
   for (const url of urls) {
     const res = await beer.api('POST', '/materials/import/url', { url })
@@ -154,7 +150,7 @@ test('知乎文章、知乎回答、X 主页不交给家里，照普通链接抓
 test('录音分页的链接框（platformOnly）只收清单里的链接，其他链接 400、不抓页面', async t => {
   const fake = await home(t)
   const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages) })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url, webCapture: true }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages) })
   const bad = await beer.api('POST', '/materials/import/url', { url: 'https://zhuanlan.zhihu.com/p/1', platformOnly: true })
   assert.equal(bad.status, 400)
   assert.equal(bad.body.error.code, 'url_not_platform')
@@ -172,7 +168,7 @@ test('AI 工具：整段分享文字也交给家里；说明里列出支持的�
   assert.equal(calls(fake)[0].body.url, SHARE_LINK)
 
   const tool = createSaveMaterialTool(config => config, beer.context)
-  for (const word of ['B 站', 'YouTube', 'X 的单条帖子', '知乎视频', '小红书', 'xhslink.com', '整段分享文字']) {
+  for (const word of ['B 站', 'YouTube', 'X 的单条帖子', '知乎视频', '小红书', 'xhslink.com', '整段分享文字', '公众号文章', 'mp.weixin.qq.com']) {
     assert.ok(tool.description.includes(word), word)
   }
   const text = formatVideoSubmission(linkView())
@@ -180,86 +176,32 @@ test('AI 工具：整段分享文字也交给家里；说明里列出支持的�
   assert.match(text, /提交链接 → 解析/)
   assert.match(text, /补上后面的步骤/)
   assert.match(text, /「图文」的条目/)
-  assert.match(text, /按普通链接存成「链接」条目/)
+  assert.match(text, /公众号文章、X 的图文帖和长文/)
+  assert.doesNotMatch(text, /按普通链接存成「链接」条目/)
 })
 
-// ---- 家里交回的链接 ----
+// ---- 失败的链接（#97 起家里不再交回） ----
 
 function failedLink(over = {}) {
   return linkView({
-    status: 'failed', title: '周末散步', error_code: 'UNSUPPORTED_NOTE_KIND', error: '这是小红书图文笔记', retryable: false,
-    steps: [{ key: 'upload', name: '提交链接', status: 'done' }, { key: 'resolve', name: '解析', status: 'failed' }],
+    status: 'failed', title: '一条帖子', error_code: 'NO_VIDEO_IN_POST', error: '这条帖子没有视频', retryable: false,
+    source_url: X_POST, platform: 'x', platform_name: 'X',
+    steps: [{ key: 'upload', name: '提交链接', status: 'done' }, { key: 'queue', name: '排队', status: 'failed' }],
     ...over,
   })
 }
 
-function homeWithFailed(t, recordings) {
-  return home(t, { 'GET /recordings': () => ({ recordings }) })
-}
-
-test('取回：#65 之前留下的 UNSUPPORTED_NOTE_KIND 失败记录不再交回，不写条目', async t => {
-  const fake = await homeWithFailed(t, [failedLink()])
+test('取回：失败的链接（包括升级前留下的 NO_VIDEO_IN_POST）不写条目、不抓页面、不问失败列表', async t => {
+  const fake = await home(t, { 'GET /recordings': () => ({ recordings: [failedLink()] }) })
   const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
+  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url, webCapture: true }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
 
   const res = await beer.api('POST', '/recordings/sync')
   assert.equal(res.status, 200)
   assert.equal(res.body.handedBack, undefined)
   assert.deepEqual(pages, [])
   assert.deepEqual(await entries(beer.vault), [])
-})
-
-test('取回：没有视频的 X 帖子按普通链接存成「链接」条目，只存一次', async t => {
-  const fake = await homeWithFailed(t, [failedLink({
-    source_url: X_POST, title: '一条帖子', platform: 'x', platform_name: 'X', error_code: 'NO_VIDEO_IN_POST',
-  })])
-  const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
-
-  const res = await beer.api('POST', '/recordings/sync')
-  assert.equal(res.status, 200)
-  const entry = '内容库/素材/2026-11-26-一条帖子'
-  assert.deepEqual(res.body.handedBack, [{ id: 'link-1', code: 'NO_VIDEO_IN_POST', path: entry }])
-  assert.deepEqual(pages, [X_POST])
-  const note = await readFile(join(beer.vault, entry, 'index.md'), 'utf8')
-  assert.match(note, /^类型: 链接$/m)
-  assert.match(note, new RegExp(`^来源: ${X_POST}$`, 'm'))
-  assert.match(note, /^录音编号: link-1$/m)
-  assert.match(note, /页面正文第一段/)
-  // 家里的记录不动：不确认入库、不删
-  assert.ok(!fake.requests.some(r => r.method !== 'GET'))
-
-  const again = await beer.api('POST', '/recordings/sync')
-  assert.equal(again.body.handedBack, undefined)
-  assert.deepEqual(await entries(beer.vault), [`${entry}/index.md`])
-})
-
-test('取回：没有视频的 X 帖子（NO_VIDEO_IN_POST）页面抓不到也写一条，标题用域名加路径', async t => {
-  const fake = await homeWithFailed(t, [failedLink({
-    id: 'x-1', source_url: X_POST, title: X_POST, platform: 'x', platform_name: 'X', error_code: 'NO_VIDEO_IN_POST',
-  })])
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, [], { fail: true }), now: NOW })
-
-  const res = await beer.api('POST', '/recordings/sync')
-  const [handed] = res.body.handedBack
-  assert.equal(handed.code, 'NO_VIDEO_IN_POST')
-  const note = await readFile(join(beer.vault, handed.path, 'index.md'), 'utf8')
-  assert.match(note, /^标题: x\.com\/jack\/status\/20$/m)
-  assert.match(note, /^类型: 链接$/m)
-  assert.match(note, /^来源平台: X$/m)
-  assert.match(note, /^录音编号: x-1$/m)
-  assert.match(note, /页面没抓到/)
-  assert.ok(note.includes(`链接：${X_POST}`))
-})
-
-test('取回：其他失败的链接不动', async t => {
-  const fake = await homeWithFailed(t, [failedLink({ error_code: 'VIDEO_LOGIN_REQUIRED', retryable: true })])
-  const pages = []
-  const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, fetch: pageFetch(fake.url, pages), now: NOW })
-  const res = await beer.api('POST', '/recordings/sync')
-  assert.equal(res.body.handedBack, undefined)
-  assert.deepEqual(pages, [])
-  assert.deepEqual(await entries(beer.vault), [])
+  assert.ok(!fake.requests.some(r => r.path === '/recordings?status=failed'))
 })
 
 test('取回：「视频」条目写上来源平台', async t => {
@@ -272,9 +214,9 @@ test('取回：「视频」条目写上来源平台', async t => {
     'GET /recordings': req => ({ recordings: req.url.includes('status=ready') ? [ready] : [] }),
     'GET /recordings/link-1/transcript': () => ({
       id: 'link-1', kind: 'video', title: '周末散步', source_url: SHARE_LINK, markdown: '全文', srt: '', summary: '摘要', summary_type: '视频',
-      source: { type: 'direct', title: '周末散步', author: '小林', platform: 'xiaohongshu', text_source: 'asr' },
+      source_verified: true, source: { type: 'direct', title: '周末散步', author: '小林', platform: 'xiaohongshu', text_source: 'asr' },
     }),
-    'POST /recordings/link-1/stored': () => ready,
+    'POST /recordings/link-1/stored': () => ({ ...ready, status: 'stored' }),
   })
   const beer = await startBeer(t, { vault: {}, config: { homeApiBase: fake.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
   const res = await beer.api('POST', '/recordings/sync')

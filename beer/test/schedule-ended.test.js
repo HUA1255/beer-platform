@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { rollOverEndedRecurring } from '../src/modules/schedule.js'
 import { listScheduleItems } from '../src/modules/schedule-tools.js'
 import { startBeer, startFake } from './helpers/beer.js'
 
@@ -25,6 +26,7 @@ test('issue 复现：已结束的事件不占「今天」、不计数，进已�
     now: () => new Date('2026-11-18T10:30:00'),
   })
 
+  await rollOverEndedRecurring(beer.context)
   const body = (await beer.api('GET', '/schedule')).body
 
   assert.equal(body.summary.today, 1)
@@ -52,6 +54,7 @@ test('issue 复现：已结束的事件不占「今天」、不计数，进已�
 
   // 再读一次不重复推进，文件不再变。
   const before = await readSchedule(beer)
+  await rollOverEndedRecurring(beer.context)
   await beer.api('GET', '/schedule')
   assert.equal(await readSchedule(beer), before)
 })
@@ -66,6 +69,7 @@ test('今天已结束的重复事件：下一次落在还没结束的那天（�
     now: () => new Date('2026-11-12T08:30:00'),
   })
 
+  await rollOverEndedRecurring(beer.context)
   const body = (await beer.api('GET', '/schedule')).body
 
   // 11-10、11-11 已结束；11-12 08:00–09:00 正在进行 → 下一次就是今天这条，留在「今天」。
@@ -97,6 +101,7 @@ test('自动推进的下一条沿用提醒偏好，并建好云端提醒、写�
     now: () => new Date('2026-11-12T10:00:00'),
   })
 
+  await rollOverEndedRecurring(beer.context)
   const body = (await beer.api('GET', '/schedule')).body
 
   const rows = await rowsOf(beer)
@@ -219,4 +224,22 @@ test('首页汇总里的「今天」不含已结束事件', async t => {
 
   const home = (await beer.api('GET', '/home')).body
   assert.equal(home.schedule.summary.today, 1)
+})
+
+test('查询重复事件不写日程、不同步邮件，首页和 AI 都能看见尚未推进的事项', async t => {
+  const cloud = await startFake(t)
+  const original = '- [ ] 15:00–16:00 选题会 %%beer id=meet remind=30m%% 🔁 every week on Thursday 📅 2026-11-05\n'
+  const beer = await startBeer(t, {
+    vault: { [SCHEDULE]: original },
+    config: { reminderApiBase: cloud.url },
+    secrets: { 'reminder-api-key': 'fixture' },
+    now: () => new Date('2026-11-12T10:00:00'),
+  })
+  const view = (await beer.api('GET', '/schedule')).body
+  await beer.api('GET', '/home')
+  const list = await listScheduleItems(beer.context)
+  assert.equal(await readSchedule(beer), original)
+  assert.equal(cloud.requests.length, 0)
+  assert.deepEqual(view.pendingRecurrences.map(item => item.id), ['meet'])
+  assert.match(list.text, /待推进.*选题会/)
 })

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { startBeer, listFiles } from './helpers/beer.js'
 
-const FIXED_TABS = ['home', 'recordings', 'materials', 'topics', 'articles', 'publish', 'rules', 'trash']
+const FIXED_TABS = ['home', 'recordings', 'materials', 'topics', 'unknown', 'articles', 'publish', 'rules', 'trash']
 
 test('新建自定义分页：出现在固定分页之后，带 custom 和 style，重启后仍在', async t => {
   const beer = await startBeer(t, { vault: { '内容库/读书笔记/2026-11-01-a/index.md': '# 读书\n' } })
@@ -20,12 +20,12 @@ test('新建自定义分页：出现在固定分页之后，带 custom 和 style
   })
 
   const panel = (await beer.api('GET', '/panel')).body
-  assert.deepEqual(panel.tabs.slice(0, 8).map(tab => tab.id), FIXED_TABS)
-  assert.deepEqual(panel.tabs.slice(8).map(tab => tab.id), [created.body.id])
-  assert.deepEqual(panel.tabs[8], created.body)
+  assert.deepEqual(panel.tabs.slice(0, 9).map(tab => tab.id), FIXED_TABS)
+  assert.deepEqual(panel.tabs.slice(9).map(tab => tab.id), [created.body.id])
+  assert.deepEqual(panel.tabs[9], created.body)
   assert.equal(panel.chatCollapsed[created.body.id], false)
   // 固定分页不带 custom / style
-  for (const tab of panel.tabs.slice(0, 8)) {
+  for (const tab of panel.tabs.slice(0, 9)) {
     assert.equal('custom' in tab, false)
     assert.equal('style' in tab, false)
   }
@@ -44,8 +44,8 @@ test('自定义分页按添加顺序追加，可绑定尚不存在的库内文�
   assert.equal(first.status, 201)
   assert.equal(second.status, 201)
   const tabs = (await beer.api('GET', '/panel')).body.tabs
-  assert.deepEqual(tabs.slice(8).map(tab => tab.title), ['工作 SOP', '读书'])
-  assert.deepEqual(tabs.slice(8).map(tab => tab.style), ['list', 'note'])
+  assert.deepEqual(tabs.slice(9).map(tab => tab.title), ['工作 SOP', '读书'])
+  assert.deepEqual(tabs.slice(9).map(tab => tab.style), ['list', 'note'])
   const listed = await beer.api('GET', '/library/folder?path=' + encodeURIComponent('内容库/还没有的文件夹'))
   assert.equal(listed.body.exists, false)
 })
@@ -75,9 +75,9 @@ test('新建自定义分页：非法 title / folder / style 被拒且不写入',
     assert.ok(res.body.error?.code, JSON.stringify(body))
   }
 
-  assert.equal((await beer.api('GET', '/panel')).body.tabs.length, 8)
+  assert.equal((await beer.api('GET', '/panel')).body.tabs.length, 9)
   const again = await beer.restart()
-  assert.equal((await again.api('GET', '/panel')).body.tabs.length, 8)
+  assert.equal((await again.api('GET', '/panel')).body.tabs.length, 9)
 })
 
 test('标题去掉两端空白后最多 40 字', async t => {
