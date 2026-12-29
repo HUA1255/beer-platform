@@ -34,6 +34,10 @@ export async function verifyPanel(page, { model, home, manual = false }) {
     ['⌂ 首页', '录音', '素材', '选题', '未知之境', '文章', '发布', '规则', '回收站'])
   await chooseFolder(page, panel, '测试甲', { first: true, manual, home })
   await panel.getByLabel('快速添加日程').waitFor()
+  // 空库没有逾期：汇总写「没有逾期」，不标红
+  const summary = panel.locator('.beer-home-sum')
+  assert.match(await summary.innerText(), /没有逾期/)
+  assert.equal(await summary.locator('b').count(), 0)
   await panel.getByLabel('添加自定义分页').click()
   await panel.getByLabel('新分页标题').fill('阅读笔记')
   await panel.getByLabel('新分页文件夹').fill('阅读')
