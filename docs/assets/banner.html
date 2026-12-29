@@ -8,15 +8,16 @@
 -->
 <style>
   body { margin:0; width:1200px; background:var(--paper) }
+  /* 与工作台界面同一套暖色 */
   :root {
-    --paper:#fff5df; --ink:#142f39; --sub:#294653; --chip:#ffdbab;
-    --sun:#ffb253; --far:#f8c388; --hill:#9bb8a9; --pines:#41817d;
-    --lake:#b0d8c9; --wave:#57958b; --light:#fff2ce; --birds:#243f40;
+    --paper:#f8f2e8; --ink:#2b2621; --sub:#665d53; --chip:#fbe3d8;
+    --sun:#f0a267; --far:#f0d3bb; --hill:#d8c5a8; --pines:#8c9a72;
+    --lake:#e6dac6; --wave:#bfa988; --light:#fffaf0; --birds:#665d53;
   }
   :root.dark {
-    --paper:#112735; --ink:#fff1d9; --sub:#e6f4ec; --chip:#f8b46f;
-    --sun:#ffca7e; --far:#905d51; --hill:#416674; --pines:#235058;
-    --lake:#28626c; --wave:#6aa3a3; --light:#ffc880; --birds:#ffe7bd;
+    --paper:#221d19; --ink:#fbf4ea; --sub:#d9cdbd; --chip:#f3b79c;
+    --sun:#f0a267; --far:#6b4637; --hill:#5b4a39; --pines:#5d6a4b;
+    --lake:#3d342b; --wave:#7d6a53; --light:#f6cfa6; --birds:#e8d9c3;
   }
   svg { display:block }
   .label { font:600 30px -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing:.4px }
@@ -62,11 +63,11 @@
   <g class="line" stroke="var(--birds)" stroke-width="3">
     <path d="M690 48q10 0 18 9q3-13 15-16M730 67q9 0 13 6q4-9 11-10M667 79q6-1 12 4q1-6 7-8"/>
   </g>
-  <path d="M565 268Q666 226 804 222L1053 159L1200 141V268Z" fill="#153541"/>
-  <path d="M627 268Q746 239 834 238L1200 167V268" fill="#214752"/>
+  <path d="M565 268Q666 226 804 222L1053 159L1200 141V268Z" fill="#4a3a2f"/>
+  <path d="M627 268Q746 239 834 238L1200 167V268" fill="#5f4a3b"/>
 
   <!-- 杯子、摊开的本子和钢笔 -->
-  <g stroke="#132f37" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+  <g stroke="#2b2621" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
     <g transform="translate(1032 57) rotate(5 48 60)">
       <path d="M80 28Q138 15 119 65Q113 88 80 88" fill="none" stroke-width="17"/>
       <path d="M80 28Q138 15 119 65Q113 88 80 88" fill="none" stroke="#fff2d8" stroke-width="9"/>
@@ -76,12 +77,12 @@
       <path d="M0 13Q-7-4 13-10Q21-29 45-19Q67-36 79-10Q100-12 97 10Q94 29 75 23Q65 33 51 23Q37 29 30 21V41Q22 52 15 40V24Q1 26 0 13Z" fill="#fff7e4"/>
       <path class="line" stroke="#fff4c8" stroke-width="6" d="M22 57V84M52 46V89"/>
     </g>
-    <path d="M704 220L781 109L924 125L1012 107L1118 203L909 248Z" fill="#d5693a"/>
+    <path d="M704 220L781 109L924 125L1012 107L1118 203L909 248Z" fill="#cb5c3b"/>
     <path d="M728 214L728 198L797 114L919 140L1024 107L1098 185V199L918 237Z" fill="#eeb668"/>
     <path d="M728 199L791 99Q878 89 919 129Q960 90 1026 98L1098 186Q981 180 918 222Q829 185 728 199Z" fill="#fff9e7"/>
     <path d="M919 129L918 221" class="line"/>
-    <path d="M875 205L850 241L831 231L805 237L829 197Z" fill="#ed7044"/>
-    <g class="line" stroke-width="3.5" stroke="#789992">
+    <path d="M875 205L850 241L831 231L805 237L829 197Z" fill="#cb5c3b"/>
+    <g class="line" stroke-width="3.5" stroke="#b5a48c">
       <path d="M806 120Q863 116 894 139M796 136Q850 132 889 151M784 151Q838 148 879 163M773 168Q824 162 844 171"/>
       <path d="M943 144Q975 125 1014 126M948 159Q980 140 1030 141M956 174Q987 156 1041 155"/>
     </g>
@@ -89,8 +90,8 @@
       <path d="M0 0L24-12H49V12H24Z" fill="#ffc155"/>
       <path d="M0 0H20" class="line" stroke-width="3"/>
       <circle cx="21" cy="0" r="2"/>
-      <rect x="40" y="-13" width="134" height="26" rx="7" fill="#ef7846"/>
-      <path d="M110-15H180Q202 0 180 15H110Z" fill="#23515b"/>
+      <rect x="40" y="-13" width="134" height="26" rx="7" fill="#cb5c3b"/>
+      <path d="M110-15H180Q202 0 180 15H110Z" fill="#4a3a2f"/>
       <path d="M47-4H99" class="line" stroke="#ffd28b"/>
       <path d="M117-15V15M128-4H170" stroke="#ffc972" class="line"/>
     </g>
@@ -100,7 +101,7 @@
   <use href="#star" transform="translate(1160 196) scale(.6)" color="#fff2ce"/>
   <text x="55" y="143" class="word" fill="var(--ink)">Beer</text>
   <rect x="366" y="89" width="126" height="43" rx="21.5" fill="var(--chip)"/>
-  <text x="429" y="119" text-anchor="middle" class="tag" fill="#7d341b">v0.2.0</text>
+  <text x="429" y="119" text-anchor="middle" class="tag" fill="#a94426">v0.2.0</text>
   <text x="62" y="206" class="label" fill="var(--sub)">DeepSeek Harness 本地写作插件</text>
 </svg>
 </html>

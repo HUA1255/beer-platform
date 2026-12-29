@@ -11,7 +11,7 @@
 
 [![官方 DeepSeek Harness 侧栏打开 Beer，中央是《沿河散步》的采风日程与月历，右栏是原生 AI 对话](docs/screenshots/0.2.0/home.png)](docs/screenshots/0.2.0/home.png)
 
-*本页截图来自官方 DSH Web 0.4.0-rc.2 和 Beer 0.2.0 发行包。资料为虚构示例，原生对话接入本机模拟模型。另见 [Mac 客户端实测截图](docs/screenshots/beer-mac-0.2.0.png)。*
+*本页截图和动图来自官方 DSH Web 0.4.0-rc.2 和当前的 Beer 0.2.0 安装包。资料为虚构示例，原生对话接入本机模拟模型。另见 [Mac 客户端实测截图](docs/screenshots/beer-mac-0.2.0.png)（界面样式更新前拍摄）。*
 
 ## 三步试用
 
@@ -27,6 +27,10 @@
 [下载 0.2.0 安装包](https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.0.tgz) · [SHA-256](dist/beer-workbench-0.2.0.tgz.sha256) · [本地安装与回退](beer/README.md)
 
 宿主无法访问 GitHub 时，可将 `.tgz` 保存到固定位置，无需解压。在「插件包名」里粘贴文件的完整路径即可。Mac 上可在访达选中文件，按 **⌥⌘C** 复制路径。
+
+[![演示：在首页添加一条日程，让右栏的 AI 给素材分组，修改《沿河散步》的开头并保存，最后搜索「渡口」](docs/screenshots/0.2.0/demo.gif)](docs/screenshots/0.2.0/demo.gif)
+
+*26 秒看完一次写作：记日程、问 AI、改稿、搜索。*
 
 ## 整体架构
 
