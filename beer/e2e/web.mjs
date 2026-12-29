@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { startModel } from './model.mjs'
-import { openBeer, chooseFolder, verifyPanel, verifyCreateMaterial, verifyRestart, verifyFiles, verifyTools } from './panel.mjs'
+import { openBeer, chooseFolder, verifyPanel, verifyCreateMaterial, verifyPageCache, verifyRestart, verifyFiles, verifyTools } from './panel.mjs'
 
 if (!process.argv[2]?.endsWith('.tgz')) throw Error('请传入待验收的 Beer .tgz 路径')
 const artifact = resolve(process.argv[2])
@@ -128,6 +128,7 @@ try {
     await verifyTools(page, model)
     await verifyStaleWindow(page)
     await verifyCreateMaterial(page)
+    await verifyPageCache(page)
     return id
   })
   console.log('已验证安装、鉴权、会话隔离、流式对话、工具、技能与本地素材')

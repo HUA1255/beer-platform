@@ -129,6 +129,92 @@ export async function verifyCreateMaterial(page) {
   await panel.locator('.beer-doc').getByText(body).first().waitFor()
 }
 
+const HOLD = '**/api/beer/**'
+
+// 切页先显示上次的内容，写入后不出现旧内容，家里不回应时首页照常。用拦住的请求代替慢网络，不靠计时。
+export async function verifyPageCache(page) {
+  const panel = page.locator('.beer')
+  const tab = name => panel.getByRole('tab', { name: name === '首页' ? '⌂ 首页' : name, exact: true }).click()
+  const card = panel.locator('.beer-mcell').filter({ hasText: material })
+  const held = []
+  let hold = () => false
+  const handler = route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname.slice('/api/beer'.length)
+    if (path === '/capabilities' && hold === homeDown) return route.fulfill({ json: { home: true } })
+    if (path === '/machines') return route.fulfill({ json: { online: false } })
+    if (route.request().method() === 'GET' && hold(path, url)) { held.push(route); return }
+    return route.fallback()
+  }
+  const homeDown = (path, url) => path === '/home/recordings' || path === '/recordings' || (path === '/home' && url.searchParams.has('ensure'))
+  const release = async () => { hold = () => false; await Promise.all(held.splice(0).map(route => route.fallback())) }
+  await page.route(HOLD, handler)
+  try {
+    await tab('首页')
+    await panel.getByLabel('快速添加日程').waitFor()
+    await tab('素材')
+    await card.waitFor()
+    await tab('首页')
+    await panel.getByLabel('快速添加日程').waitFor()
+
+    // 读取一直不返回，上次的内容也要立刻出现
+    hold = path => ['/materials', '/home', '/schedule'].includes(path)
+    await tab('素材')
+    await card.waitFor()
+    await tab('首页')
+    await panel.getByLabel('快速添加日程').waitFor()
+    assert.equal(await panel.getByText('加载中…', { exact: true }).count(), 0)
+    assert.ok(held.length >= 3, '显示旧内容的同时要在后台更新')
+    await release()
+
+    // 新建的选题出现在从没重开过的首页和文章页
+    await tab('文章')
+    await tab('选题')
+    await panel.getByRole('button', { name: '＋ 新建选题' }).click()
+    const title = '河滩上的白鹭'
+    await panel.getByPlaceholder(/选题标题|标题/).first().fill(title)
+    await page.keyboard.press('Enter')
+    await panel.getByText('已建出选题「' + title).waitFor()
+    await tab('首页')
+    await panel.locator('.beer-home-art').filter({ hasText: title }).waitFor()
+
+    // 删除后，重读还没回来也不能再显示已删的文章
+    await tab('文章')
+    await panel.locator('.beer-art').filter({ hasText: title }).click()
+    page.once('dialog', dialog => dialog.accept())
+    await panel.getByRole('button', { name: '删除', exact: true }).click()
+    await panel.locator('.beer-art').filter({ hasText: title }).waitFor({ state: 'detached' })
+    hold = path => path === '/home'
+    await tab('首页')
+    assert.equal(await panel.locator('.beer-home-art').filter({ hasText: title }).count(), 0)
+    await release()
+    await panel.getByLabel('快速添加日程').waitFor()
+    assert.equal(await panel.locator('.beer-home-art').filter({ hasText: title }).count(), 0)
+
+    // 家里不回应：首页本地内容照常，录音页轮询不叠加
+    hold = homeDown
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await tab('素材')
+    await card.waitFor()
+    await tab('首页')
+    await panel.getByLabel('快速添加日程').waitFor()
+    await tab('录音')
+    await panel.getByRole('button', { name: '取回并写入素材' }).waitFor()
+    await page.waitForTimeout(11000)
+    const polls = held.filter(route => route.request().url().endsWith('/api/beer/recordings')).length
+    assert.equal(polls, 1, '上一次还没返回就又请求了录音列表')
+    hold = () => false
+    await Promise.all(held.splice(0).map(route => route.fulfill({ json: { recordings: [], online: false, error: '家里暂时连不上' } })))
+  } finally {
+    await release()
+    await page.unroute(HOLD, handler)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await tab('首页')
+    await panel.getByLabel('快速添加日程').waitFor()
+  }
+  console.log('已验证切页先显示上次内容、写入后不出现旧内容、家里不回应不挡首页')
+}
+
 export async function verifyRestart(page, originalId) {
   const panel = await openBeer(page)
   await panel.getByRole('tab', { name: '阅读笔记' }).waitFor()

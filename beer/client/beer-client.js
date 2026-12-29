@@ -1,8 +1,74 @@
 // Beer 业务面板（官方 DSH 主面板 + 紧凑顶栏）。手写单文件，不需要构建；
 // 只 require 宿主共享的 react。布局以 docs/layouts/v3.html 为准。
 ;(() => {
+  // 各页上次读到的内容，只放内存。切页时先显示它，再到后台更新；换资料库就清空。
+  // - 本机写入完成后，写入前读到的内容一律丢掉，写入期间发出的读取也会重读，不会把旧内容显示回来。
+  // - 同一个地址同时只有一个请求，后来的等同一个结果，家里慢的时候轮询不会越积越多。
+  function createPageStore() {
+    const LIMIT = 60
+    const data = new Map()
+    const pending = new Map()
+    const writes = { local: 0, home: 0 }
+    let scope
+    let generation = 0
+    // 录音列表来自家里，本地写入不影响它，免得一次保存就重下整份列表。
+    const groupOf = path => (/^\/(home\/)?recordings\b/.test(path) ? 'home' : 'local')
+
+    function clear() {
+      generation++
+      data.clear()
+      pending.clear()
+    }
+    return {
+      clear,
+      get scope() { return scope },
+      use(next) {
+        if (next === scope) return
+        scope = next
+        clear()
+      },
+      peek: key => data.get(key),
+      /** read 发请求；key 是存放的位置（带 ensure=1 的请求和普通请求存在一起）。 */
+      get(path, read, key = path) {
+        if (pending.has(path)) return pending.get(path)
+        const born = generation
+        const group = groupOf(key)
+        const run = async () => {
+          for (;;) {
+            const before = writes[group]
+            const value = await read()
+            if (born !== generation) return value
+            if (before !== writes[group]) continue
+            data.delete(key)
+            data.set(key, value)
+            if (data.size > LIMIT) data.delete(data.keys().next().value)
+            return value
+          }
+        }
+        const task = run().finally(() => { if (pending.get(path) === task) pending.delete(path) })
+        pending.set(path, task)
+        return task
+      },
+      /** 一次写入完成（成功或失败都算，失败时可能已经写了一部分）。返回要重读的整页地址。 */
+      wrote(path) {
+        if (/^\/(panel|vault)\b/.test(path)) return []
+        const home = /^\/(recordings|settings|materials\/import\/url)\b/.test(path)
+        const schedule = path.startsWith('/schedule')
+        writes.local++
+        if (home) writes.home++
+        const dropped = []
+        for (const key of [...data.keys()]) {
+          if (groupOf(key) === 'home' ? !home : schedule && !/^\/(home|schedule)\b/.test(key)) continue
+          data.delete(key)
+          if (groupOf(key) === 'local' && !key.includes('?')) dropped.push(key)
+        }
+        return dropped
+      },
+    }
+  }
+
   // 每次选库创建一个独立的组件树。旧窗口和未完成的请求始终保留原资料库标识。
-  function createBusinessPanel(React, hostCtx) {
+  function createBusinessPanel(React, hostCtx, pages) {
     const h = React.createElement
     const { useState, useEffect, useRef, useCallback } = React
     const API = '/api/beer'
@@ -534,6 +600,40 @@
     const scopedHeaders = () => scope ? { 'x-beer-vault': scope } : {}
 
     async function api(method, path, body) {
+      try {
+        return await request(method, path, body)
+      } catch (e) {
+        if (e.code === 'vault_changed') pages.clear()
+        throw e
+      } finally {
+        if (method !== 'GET') wrote(path)
+      }
+    }
+
+    // ---- 页面缓存：cachedPage 取上次的内容（没有就是 undefined），getPage 读最新的 ----
+
+    const cachedPage = key => (pages.scope === scope ? pages.peek(key) : undefined)
+    const getPage = (path, key) => (pages.scope === scope
+      ? pages.get(path, () => api('GET', path), key) : api('GET', path))
+
+    // 写入后把看过的页面在后台重读一遍，切过去时已经是新的。连续写入只重读一次。
+    const REFRESH_DELAY_MS = 300
+    const toRefresh = new Set()
+    let refreshTimer
+    function wrote(path) {
+      if (pages.scope !== scope) return
+      for (const key of pages.wrote(path)) toRefresh.add(key)
+      if (!toRefresh.size) return
+      clearTimeout(refreshTimer)
+      refreshTimer = setTimeout(() => {
+        const keys = [...toRefresh]
+        toRefresh.clear()
+        if (pages.scope !== scope) return
+        for (const key of keys) if (!cachedPage(key)) getPage(key).catch(() => {})
+      }, REFRESH_DELAY_MS)
+    }
+
+    async function request(method, path, body) {
       const res = await fetch(API + path, {
         method,
         credentials: 'same-origin',
@@ -803,6 +903,7 @@
         method: 'POST', credentials: 'same-origin', headers: { ...scopedHeaders(), 'content-type': file.type || 'application/octet-stream' }, body: file,
       })
       const data = await res.json().catch(() => ({}))
+      wrote('/library/attachment')
       if (!res.ok) throw new Error(data?.error?.message || `图片没有保存成功（${res.status}）`)
       return data.link
     }
@@ -912,9 +1013,11 @@
       return h('div', { className: 'beer-prev' }, blocks.length ? blocks : h('p', { className: 'beer-muted' }, '（空文件）'))
     }
 
+    const folderPage = path => '/library/folder?path=' + encodeURIComponent(path)
+
     function LibraryView({ folder, tabId, tabTitle, narrow, onError, openRequest }) {
       const [dir, setDir] = useState(folder)
-      const [listing, setListing] = useState(null)
+      const [listing, setListing] = useState(() => cachedPage(folderPage(folder)) ?? null)
       const [doc, setDoc] = useState(null) // { path, content, version, modifiedAt, openedAt }
       const [editing, setEditing] = useState(false)
       const [draft, setDraft] = useState('')
@@ -928,7 +1031,7 @@
 
       const loadDir = useCallback(async path => {
         try {
-          setListing(await api('GET', '/library/folder?path=' + encodeURIComponent(path)))
+          setListing(await getPage(folderPage(path)))
           setDir(path)
         } catch (e) { onError(e.message) }
       }, [onError])
@@ -1273,7 +1376,7 @@
     // 自定义分页的「条目列表」样式：只读浏览，文件夹在前、可进入，Markdown 点开预览，不做编辑器。
     function EntryListView({ folder, tabId, tabTitle, onError, openRequest }) {
       const [dir, setDir] = useState(folder)
-      const [listing, setListing] = useState(null)
+      const [listing, setListing] = useState(() => cachedPage(folderPage(folder)) ?? null)
       const [doc, setDoc] = useState(null)
       const [localInput, setLocalInput] = useState('')
       const [localResults, setLocalResults] = useState(null)
@@ -1282,10 +1385,11 @@
       const handledOpen = useRef(null)
 
       const loadDir = useCallback(async path => {
+        // 先关掉预览再读列表：列表读回来之前点开的文件不能被关掉。
+        setDoc(null)
         try {
-          setListing(await api('GET', '/library/folder?path=' + encodeURIComponent(path)))
+          setListing(await getPage(folderPage(path)))
           setDir(path)
-          setDoc(null)
         } catch (e) { onError(e.message) }
       }, [onError])
       useEffect(() => { loadDir(folder) }, [folder, loadDir])
@@ -1463,7 +1567,7 @@
     function ArticlesView({ sessionId, narrow, onError, openRequest }) {
       const { opencode } = React.useContext(Connections)
       const [filter, setFilter] = useState('')
-      const [articles, setArticles] = useState(null)
+      const [articles, setArticles] = useState(() => cachedPage('/articles')?.articles ?? null)
       const [selectedPath, setSelectedPath] = useState(null)
       const [doc, setDoc] = useState(null) // { path, content, version, modifiedAt, openedAt }
       const [newTitle, setNewTitle] = useState('')
@@ -1480,11 +1584,15 @@
       const [hardWarnings, setHardWarnings] = useState([]) // 生成后硬规则检查的提醒
       const [hardCheckError, setHardCheckError] = useState('')
 
+      const wanted = useRef('')
       const load = useCallback(async f => {
+        const path = '/articles' + (f ? '?status=' + encodeURIComponent(f) : '')
+        wanted.current = path
+        const cached = cachedPage(path)
+        if (cached) setArticles(cached.articles)
         try {
-          const query = f ? '?status=' + encodeURIComponent(f) : ''
-          const data = await api('GET', '/articles' + query)
-          setArticles(data.articles)
+          const data = await getPage(path)
+          if (wanted.current === path) setArticles(data.articles)
           return data.articles
         } catch (e) { onError(e.message); return [] }
       }, [onError])
@@ -1944,7 +2052,7 @@
     // ---- 选题分页：「＋ 新建选题」、多选素材放进选题、状态为「选题」的文章 ----
     // 每天的选题简报和 AI 角度在 #92 停用（换成「未知之境」分页），旧简报文件不动，搜索仍能搜到。
     function TopicsView({ onError, onOpenArticles }) {
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => cachedPage('/topics') ?? null)
       const [busy, setBusy] = useState('')
       const [hint, setHint] = useState('')
       const [loadError, setLoadError] = useState('')
@@ -1959,7 +2067,7 @@
 
       const load = useCallback(async () => {
         try {
-          setData(await api('GET', '/topics'))
+          setData(await getPage('/topics'))
           setLoadError('')
           onError('')
         } catch (e) {
@@ -1975,7 +2083,7 @@
         setMatMsg('')
         if (!topicPath && data?.topics?.length) setTopicPath(data.topics[0].path)
         try {
-          const list = await api('GET', '/materials')
+          const list = await getPage('/materials')
           setMaterials(list.entries)
           setSelectedMats(prev => prev.filter(path => list.entries.some(entry => entry.path === path)))
         } catch (e) { onError(e.message) }
@@ -2121,7 +2229,7 @@
 
     function UnknownView({ narrow, onError }) {
       const { home } = React.useContext(Connections)
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => cachedPage('/unknown') ?? null)
       const [loadError, setLoadError] = useState('')
       const [prompt, setPrompt] = useState('')
       const [busy, setBusy] = useState(false)
@@ -2129,7 +2237,7 @@
 
       const load = useCallback(async ensure => {
         try {
-          setData(await api('GET', '/unknown' + (ensure ? '?ensure=1' : '')))
+          setData(await getPage('/unknown' + (ensure ? '?ensure=1' : ''), '/unknown'))
           setLoadError('')
           onError('')
         } catch (e) {
@@ -2237,7 +2345,7 @@
     // 用户自己粘贴、上传、点发布；回来填链接写进 发布记录.md。不自动登录、不自动提交。
     function PublishView({ narrow, onError }) {
       const { rin } = React.useContext(Connections)
-      const [articles, setArticles] = useState(null)
+      const [articles, setArticles] = useState(() => cachedPage('/publish')?.articles ?? null)
       const [selectedPath, setSelectedPath] = useState(null)
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState(null) // { kind: 'ok' | 'bad', text }
@@ -2254,10 +2362,15 @@
       const [recordBusy, setRecordBusy] = useState(false)
       const [recordText, setRecordText] = useState(null) // 当前文章的 发布记录.md 内容
 
+      const wanted = useRef('')
       const fetchArticles = useCallback(async includePublished => {
+        const path = '/publish' + (includePublished ? '?includePublished=1' : '')
+        wanted.current = path
+        const cached = cachedPage(path)
+        if (cached) setArticles(cached.articles)
         try {
-          const data = await api('GET', '/publish' + (includePublished ? '?includePublished=1' : ''))
-          setArticles(data.articles)
+          const data = await getPage(path)
+          if (wanted.current === path) setArticles(data.articles)
           return data.articles
         } catch (e) {
           onError(e.message)
@@ -2667,13 +2780,13 @@
 
     // ---- 回收站：列 .trash 里的项，逐项恢复，或手动清空（需确认；没有自动清理） ----
     function TrashView({ onError, openRequest }) {
-      const [items, setItems] = useState(null)
+      const [items, setItems] = useState(() => cachedPage('/trash')?.items ?? null)
       const [busy, setBusy] = useState(false)
       const [preview, setPreview] = useState(null) // 从搜索打开回收站里的 Markdown：只读预览
       const handledOpen = useRef(null)
 
       const load = useCallback(async () => {
-        try { setItems((await api('GET', '/trash')).items) } catch (e) { onError(e.message) }
+        try { setItems((await getPage('/trash')).items) } catch (e) { onError(e.message) }
       }, [onError])
       useEffect(() => { load() }, [load])
 
@@ -2737,13 +2850,13 @@
     }
 
     function RulesView({ onError }) {
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => cachedPage('/rules') ?? null)
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState('')
 
       const load = useCallback(async () => {
         try {
-          const next = await api('GET', '/rules')
+          const next = await getPage('/rules')
           setData(next)
           onError('')
         } catch (e) { onError(e.message) }
@@ -3046,7 +3159,7 @@
     function ScheduleCard({
       onError, onOpenArticle, onChanged, onSayInChat, selectedDate, onSelectDate, refreshKey = 0,
     }) {
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => cachedPage('/schedule') ?? null)
       const [view, setView] = useState('timeline')
       const [showLater, setShowLater] = useState(false)
       const [busyId, setBusyId] = useState('')
@@ -3057,7 +3170,7 @@
 
       const load = useCallback(async () => {
         try {
-          setData(await api('GET', '/schedule'))
+          setData(await getPage('/schedule'))
           onError('')
         } catch (e) { onError(e.message) }
       }, [onError])
@@ -3266,13 +3379,13 @@
 
     function CalendarCard({ selectedDate, onSelectDate, refreshKey, onError }) {
       const [month, setMonth] = useState('') // '' = 今天所在的月份
-      const [calendar, setCalendar] = useState(null)
+      const [calendar, setCalendar] = useState(() => cachedPage('/schedule')?.calendar ?? null)
 
       useEffect(() => {
         let alive = true
         const load = async () => {
           try {
-            const data = await api('GET', '/schedule' + (month ? `?month=${month}` : ''))
+            const data = await getPage('/schedule' + (month ? `?month=${month}` : ''))
             if (alive) {
               setCalendar(data.calendar ?? null)
               onError('')
@@ -3691,7 +3804,7 @@
         if (!running) return undefined
         const timer = setTimeout(async () => {
           try {
-            const state = await api('GET', '/unknown')
+            const state = await getPage('/unknown')
             const job = todayJob(state)
             setLive({
               path: state.path,
@@ -3733,7 +3846,9 @@
       narrow, onOpenTab, onOpenArticle, onOpenConflict, onError, onSayInChat, onRestate,
     }) {
       const { home: connected, reminder } = React.useContext(Connections)
-      const [home, setHome] = useState(null)
+      const [home, setHome] = useState(() => cachedPage('/home') ?? null)
+      // 录音状态要问家里，单独读：没回来时不占位，不挡其他卡片。
+      const [recordings, setRecordings] = useState(() => cachedPage('/home/recordings') ?? null)
       const [ensuring, setEnsuring] = useState(true)
       const [ensureError, setEnsureError] = useState('')
       // #52：小月历和左侧「日程与待办」共用选中的日期；再点同一天清除。
@@ -3748,7 +3863,7 @@
         setEnsureError('')
         const load = async () => {
           try {
-            const first = await api('GET', '/home')
+            const first = await getPage('/home')
             if (!alive) return
             setHome(first)
             onError('')
@@ -3757,10 +3872,10 @@
             return
           }
           if (!connected) return
-          // 首屏已经画出来了：ensure 慢慢生成，成功就整页补一次，失败只记在选题卡片里。
+          // 首屏已经画出来了：ensure 慢慢生成，只补「今天的未知之境」，等待期间别的卡片可能已经更新过。
           try {
             const ensured = await api('GET', '/home?ensure=1')
-            if (alive) setHome(ensured)
+            if (alive) setHome(current => ({ ...current, tasks: { ...current.tasks, unknown: ensured.tasks.unknown } }))
           } catch (e) {
             if (alive) setEnsureError(e.message)
           } finally {
@@ -3771,25 +3886,40 @@
         return () => { alive = false }
       }, [onError, connected])
 
+      useEffect(() => {
+        if (!connected) return undefined
+        let alive = true
+        getPage('/home/recordings')
+          .then(data => { if (alive) setRecordings(data) })
+          .catch(e => { if (alive) setRecordings({ online: false, error: e.message }) })
+        return () => { alive = false }
+      }, [connected])
+
       if (!home) return h('div', { className: 'beer-muted' }, '加载中…')
 
-      const { tasks, recordings, week } = home
+      const { tasks, week } = home
       const pending = tasks.publishPending ?? []
       const conflicts = tasks.editConflicts ?? []
       const writing = tasks.writing ?? []
       const openCount = pending.length + conflicts.length
-      const processing = recordings.processing ?? []
-      const showRecording = connected && (processing.length > 0 || recordings.failedCount > 0)
+      const processing = recordings?.processing ?? []
+      const recordingError = recordings?.online === false ? recordings.error || '读不到录音状态' : ''
+      const showRecording = connected && (processing.length > 0 || recordings?.failedCount > 0 || recordingError)
       // #49：日程数字来自 GET /home 的 schedule.summary；完整列表由卡片自己读 /schedule。
       const scheduleSummary = home.schedule?.summary ?? { today: 0, overdue: 0, dueThisWeek: 0, unscheduled: 0 }
       // 勾选 / 删除 / 接受识别结果后刷新顶部汇总句（卡片自己的列表已经刷新过），
       // 并让小月历重新算点和红字、左栏 ScheduleCard 重新读 日程.md。
       const refreshHome = async () => {
-        try { setHome(await api('GET', '/home')) } catch {}
+        try { setHome(await getPage('/home')) } catch {}
         setScheduleRefresh(value => value + 1)
       }
       // 接受一条识别结果后：顶部汇总重算，左栏 ScheduleCard 也立刻刷新。
       const afterPendingAccepted = () => {
+        refreshHome()
+      }
+      // 日程是在对话里改的，面板没有经手这次写入，先作废之前读到的内容。
+      const afterConfirmedInChat = () => {
+        wrote('/schedule')
         refreshHome()
       }
 
@@ -3813,7 +3943,7 @@
           h('div', { className: 'beer-home-col' },
             // 右栏顺序固定为：识别到日程（#55，条件显示）→ 小月历（#52）→ 等你处理（#48）
             // → 今天的未知之境（#92）→ 正在写 → 录音。
-            h(PendingScheduleCard, { onError, onAccepted: afterPendingAccepted, onRestate, onConfirmed: refreshHome }),
+            h(PendingScheduleCard, { onError, onAccepted: afterPendingAccepted, onRestate, onConfirmed: afterConfirmedInChat }),
             h(CalendarCard, {
               selectedDate, onSelectDate: selectDate,
               refreshKey: scheduleRefresh, onError,
@@ -3839,9 +3969,10 @@
                     className: 'beer-bar',
                     title: `粗略进度：${article.status} ${article.progress}%（按状态估算）`,
                   }, h('i', { style: { width: Math.max(2, article.progress) + '%' } }))))),
-            // 录音只占一行；没有处理中 / 失败的录音时整行不显示。
+            // 录音只占一行；没有处理中 / 失败的录音、家里也连得上时整行不显示。
             showRecording && h('div', { className: 'beer-home-rec' },
               h('b', null, '录音'),
+              recordingError && h('span', { className: 'beer-muted' }, recordingError),
               processing.length > 0 && h('span', null,
                 `${processing[0].title || processing[0].filename || '未命名录音'} · ${processing[0].step || '处理中'} ${processing[0].progress}%`),
               processing.length > 0 && h('span', { className: 'beer-bar' },
@@ -3897,7 +4028,7 @@
     }
 
     function MaterialsView({ narrow, onError, openRequest, capabilities, notify, vaultPath }) {
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(() => cachedPage('/materials') ?? null)
       const [filter, setFilter] = useState({ type: '', tag: '', status: '' })
       const [detail, setDetail] = useState(null)
       const [capturing, setCapturing] = useState(false)
@@ -3914,12 +4045,17 @@
       const [adding, setAdding] = useState(false)
       const [selectMsg, setSelectMsg] = useState('')
 
+      const wanted = useRef('')
       const load = useCallback(async () => {
         const params = new URLSearchParams()
         for (const key of ['type', 'tag', 'status']) if (filter[key]) params.set(key, filter[key])
-        const suffix = params.toString() ? '?' + params.toString() : ''
+        const path = '/materials' + (params.toString() ? '?' + params.toString() : '')
+        wanted.current = path
+        const cached = cachedPage(path)
+        if (cached) setData(cached)
         try {
-          setData(await api('GET', '/materials' + suffix))
+          const next = await getPage(path)
+          if (wanted.current === path) setData(next)
           onError('')
         } catch (e) { onError(e.message) }
       }, [filter, onError])
@@ -4414,6 +4550,7 @@
         xhr.open('POST', API + '/recordings')
         if (scope) xhr.setRequestHeader('x-beer-vault', scope)
         xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
+        xhr.onloadend = () => wrote('/recordings')
         xhr.onload = () => {
           let data = {}
           try { data = JSON.parse(xhr.responseText) } catch {}
@@ -4453,8 +4590,10 @@
         MACHINE_NAMES.map(([key, label]) => h('span', { key, className: 'beer-machine' + (state.machines[key]?.online ? ' on' : '') }, h('i'), label)))
     }
 
+    const recordsOf = data => (data ? (Array.isArray(data.recordings) ? data.recordings : []) : null)
+
     function RecordingsView({ vaultPath, syncNow, entryPaths, playRequest, onPlayHandled }) {
-      const [records, setRecords] = useState(null) // null = 加载中
+      const [records, setRecords] = useState(() => recordsOf(cachedPage('/recordings'))) // null = 加载中
       const [uploads, setUploads] = useState([])
       const [dragging, setDragging] = useState(false)
       const [error, setError] = useState('')
@@ -4524,8 +4663,7 @@
 
       const load = useCallback(async () => {
         try {
-          const data = await api('GET', '/recordings')
-          setRecords(Array.isArray(data.recordings) ? data.recordings : [])
+          setRecords(recordsOf(await getPage('/recordings')))
           setError('')
         } catch (e) { setError(e.message) }
       }, [])
@@ -4936,6 +5074,7 @@
           const [v, p] = await Promise.all([api('GET', '/vault'), api('GET', '/panel')])
           if ((v.path ?? null) !== p.vaultPath) throw Error('资料库已更换，请重新打开工作台')
           scope = p.vaultScope
+          pages.use(scope)
           setVault(v)
           setPanel(p)
           setError('')
@@ -5317,7 +5456,9 @@
     const React = require('react')
     const h = React.createElement
     let hostCtx
-    const freshPanel = () => createBusinessPanel(React, hostCtx)
+    // 放在组件树外面：在 DSH 里切到别处再回来，页面缓存还在。
+    const pages = createPageStore()
+    const freshPanel = () => createBusinessPanel(React, hostCtx, pages)
 
     function Panel(props) {
       const [BoundPanel, reset] = React.useState(freshPanel)
@@ -5359,5 +5500,6 @@
     return { apply, inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace'] }
   }
 
+  factory.createPageStore = createPageStore // 单元测试用
   window.__ModuleLoader__.load({ id: 'beer-workbench', factory })
 })()
