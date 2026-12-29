@@ -162,7 +162,8 @@ test('GET /home：汇总待确认发布、正在写、今天的未知之境、�
     path: UNKNOWN_PATH, exists: true, title: '深海里的鲸落', status: 'ready',
   })
   assert.deepEqual(res.body.tasks.editConflicts, [])
-  assert.deepEqual(res.body.recordings, { online: true, processing: [], failedCount: 0 })
+  assert.equal('recordings' in res.body, false)
+  assert.equal(home.requests.length, 0, '首屏不访问家里')
   // 本周从周一 2026-11-02 起算：周日的素材不算；没有日期前缀的素材按修改时间算。
   assert.deepEqual(res.body.week, { since: '2026-11-02', materials: 2, drafts: 1, published: 1 })
   assert.deepEqual(res.body.rules, { enabled: true, hard: 2, soft: 1, pending: 0 })
@@ -290,7 +291,7 @@ function recView(over = {}) {
   }
 }
 
-test('GET /home：录音只取处理中 / 失败摘要，并带家里的密钥请求列表', async t => {
+test('GET /home/recordings：录音只取处理中 / 失败摘要，并带家里的密钥请求列表', async t => {
   const home = await startFake(t, {
     'GET /recordings': () => ({
       recordings: [
@@ -307,10 +308,10 @@ test('GET /home：录音只取处理中 / 失败摘要，并带家里的密钥�
     now: () => new Date('2026-11-06T10:00:00Z'),
   })
 
-  const res = await beer.api('GET', '/home')
+  const res = await beer.api('GET', '/home/recordings')
 
   assert.equal(res.status, 200)
-  assert.deepEqual(res.body.recordings, {
+  assert.deepEqual(res.body, {
     online: true,
     processing: [{ id: 'rec-1', filename: '周会.m4a', title: '周会.m4a', kind: 'recording', progress: 62, step: '转写' }],
     failedCount: 1,
@@ -321,23 +322,63 @@ test('GET /home：录音只取处理中 / 失败摘要，并带家里的密钥�
   assert.equal(home.requests[0].headers.authorization, 'Bearer home-key')
 })
 
-test('GET /home：家里连不上时 recordings.online=false，接口仍是 200', async t => {
+test('GET /home/recordings：家里连不上时 online=false，接口仍是 200', async t => {
   const beer = await startBeer(t, {
     config: { homeApiBase: await deadUrl(t) },
     secrets: { 'home-api-key': 'home-key' },
     now: () => new Date('2026-11-06T10:00:00Z'),
   })
 
-  const res = await beer.api('GET', '/home')
+  const res = await beer.api('GET', '/home/recordings')
 
   assert.equal(res.status, 200)
-  assert.deepEqual(res.body.recordings, {
+  assert.deepEqual(res.body, {
     online: false,
     processing: [],
     failedCount: 0,
     error: '家里暂时连不上',
   })
-  assert.equal(res.body.date, TODAY)
+})
+
+test('GET /home/recordings：没启用家里时不发请求', async t => {
+  const beer = await startBeer(t, { now: () => new Date('2026-11-06T10:00:00Z') })
+  const res = await beer.api('GET', '/home/recordings')
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body, { enabled: false, processing: [], failedCount: 0 })
+})
+
+test('GET /home：家里不回应时照常返回，正在写的未知之境也只读本地记录', { timeout: 10_000 }, async t => {
+  let hang = false
+  let release
+  const released = new Promise(resolve => { release = resolve })
+  let asked
+  const waiting = new Promise(resolve => { asked = resolve })
+  const home = await startFake(t, {
+    'POST /essays': () => ({ status: 201, body: { id: 'e1', status: 'running' } }),
+    'GET /essays/e1': async () => {
+      if (hang) { asked(); await released }
+      return { id: 'e1', status: 'running' }
+    },
+  })
+  const beer = await startBeer(t, {
+    vault: {},
+    config: { homeApiBase: home.url },
+    secrets: { 'home-api-key': 'home-key' },
+    now: () => new Date('2026-11-06T10:00:00Z'),
+  })
+  await beer.api('GET', '/home?ensure=1')
+  hang = true
+  const ensuring = beer.api('GET', '/home?ensure=1')
+  await waiting
+  const before = home.requests.length
+
+  const res = await beer.api('GET', '/home')
+
+  assert.equal(res.status, 200)
+  assert.equal(res.body.tasks.unknown.status, 'running')
+  assert.equal(home.requests.length, before, '首屏不访问家里')
+  release()
+  assert.equal((await ensuring).status, 200)
 })
 
 test('编辑冲突：冲突后首页出现，同一文件只留最新一条，保存成功后消失', async t => {

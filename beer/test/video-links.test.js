@@ -326,9 +326,9 @@ test('首页：处理中的视频显示视频标题', async t => {
     'GET /recordings': () => ({ recordings: [videoView({ title: '十分钟讲清 AI 工作流', steps: steps({ queue: 'running' }) })] }),
   })
   const beer = await startBeer(t, { vault: {}, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
-  const res = await beer.api('GET', '/home')
-  assert.equal(res.body.recordings.processing[0].title, '十分钟讲清 AI 工作流')
-  assert.equal(res.body.recordings.processing[0].kind, 'video')
+  const res = await beer.api('GET', '/home/recordings')
+  assert.equal(res.body.processing[0].title, '十分钟讲清 AI 工作流')
+  assert.equal(res.body.processing[0].kind, 'video')
 })
 
 test('录音列表：视频记录带 text_source_label，叫法同素材条目；旧记录（prefer 为 null）照常显示（#67）', async t => {

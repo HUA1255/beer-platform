@@ -51,6 +51,17 @@ export function todayUnknown(ctx, { ensure = false, entries = false } = {}) {
   })
 }
 
+/** 首页首屏用：只读本地的文章和任务记录，不问 home，也不排在正在等 home 的请求后面。 */
+export async function peekUnknown(ctx) {
+  const vault = await resolveVault(ctx)
+  return snapshot({ ...ctx, jobKey: jobKeyOf(vault, ctx.config.homeApiBase) })
+}
+
+/** 旧版全局 unknown-job 没记来源，原样保留，不能猜测它属于当前库或当前 Home。 */
+function jobKeyOf(vault, home) {
+  return 'unknown-job-' + createHash('sha256').update(JSON.stringify([vault, home])).digest('hex')
+}
+
 function checkActive(ctx, settings) {
   if (ctx.capabilities !== settings) {
     throw new HttpError(409, 'unknown_interrupted', '资料库或连接设置已变更，请核对后重新打开未知之境')
@@ -66,8 +77,7 @@ function serialized(ctx, fn) {
   const run = previous.then(async () => {
     const vault = await resolveVault(ctx)
     checkActive(ctx, settings)
-    // 旧版全局 unknown-job 没记来源，原样保留，不能猜测它属于当前库或当前 Home。
-    const jobKey = 'unknown-job-' + createHash('sha256').update(JSON.stringify([vault, home])).digest('hex')
+    const jobKey = jobKeyOf(vault, home)
     const scope = {
       ...ctx, jobKey,
       checkActive: () => checkActive(ctx, settings),

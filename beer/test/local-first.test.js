@@ -19,7 +19,9 @@ test('空白安装只读本地，无设备故障、预填地址、钥匙串访�
   }
   const home = await beer.api('GET', '/home?ensure=1')
   assert.equal(home.status, 200)
-  assert.equal(home.body.recordings.error, undefined)
+  const recordings = await beer.api('GET', '/home/recordings')
+  assert.equal(recordings.status, 200)
+  assert.equal(recordings.body.error, undefined)
   assert.equal(home.body.tasks.unknown.status, 'none')
   for (const path of ['/unknown?ensure=1', '/materials', '/schedule', '/links/platforms']) {
     assert.equal((await beer.api('GET', path)).status, 200, path)
