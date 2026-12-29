@@ -1,72 +1,112 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="680" height="672" viewBox="0 0 680 672" role="img">
-<title>Beer Platform 架构（2026-11-29）</title>
-<desc>MacBook 上有 DSH Desktop（AI 对话和工作台 Beer；Beer 直接读写 Obsidian 库、生成选题简报和平台版本，并负责发布到 Rin 博客，给知乎、小红书准备发布包）和 Obsidian（写作和内容库）。内容库只放在 MacBook 上，不同步，备份用时间机器。Beer 经 Tailscale 调用 Mac mini 上的网关 home：上传录音、提交链接（B 站、YouTube、X、知乎 zvideo、小红书）、取回结果写进素材文件夹，并把这些操作注册成 AI 工具。Beer 直接经互联网调用 Cloudflare 上的发信服务建提醒（Worker + D1 + 每分钟定时检查），到点用 Cloudflare 自带发信给自己发邮件，不经过家里；home 处理完一条录音或链接后也调用发信服务立即发通知。home 是 launchd 托管的 Python 服务，只做编排：每一步落 SQLite、失败从断点重试，不读写内容库、不调模型。它经千兆局域网调用 Windows 上的两个节点：语音节点 BeeBox 负责 GPU 转写（录音、视频链接默认本地转写、媒体直链），内容节点 Brew 负责解析小红书链接、采集图文、读图和全部摘要；录音原件经 WebDAV 存到 NAS 上可配置的路径。NAS 只存文件，不接入 Tailscale。外部服务：opencode go 是 Beer 和 Brew 共用的模型套餐。</desc>
-<style>
-  text { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif; dominant-baseline: central; }
-  .th { font-size: 14px; font-weight: 500; }
-  .ts { font-size: 12px; font-weight: 400; }
-  .tx { font-size: 11px; font-weight: 400; }
-  .mid { text-anchor: middle; }
-  .end { text-anchor: end; }
-  .host rect { fill: #EEEDFE; stroke: #534AB7; stroke-width: 0.5; }
-  .host text { fill: #3C3489; }
-  .done rect { fill: #E1F5EE; stroke: #0F6E56; stroke-width: 0.5; }
-  .done .th { fill: #085041; }
-  .done .ts { fill: #0F6E56; }
-  .ext rect { fill: #F1EFE8; stroke: #5F5E5A; stroke-width: 0.5; }
-  .ext .th { fill: #444441; }
-  .ext .ts { fill: #5F5E5A; }
-  .label { fill: #5F5E5A; }
-  .arr { stroke: #73726C; stroke-width: 1.5; fill: none; }
-</style>
-<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#73726C" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect x="0" y="0" width="680" height="672" fill="#FFFFFF"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="820" viewBox="0 0 1120 820" role="img" aria-labelledby="title desc">
+  <title id="title">Beer 0.2.0 在官方 DeepSeek Harness 中的运行架构</title>
+  <desc id="desc">官方宿主管理工作区、原生对话、模型和审批。Beer 提供四个技能。面板、AI 工具和后台任务共用资料库与连接设置。Beer 直接读写本地 Markdown，按需连接 Home、网页、提醒、Rin 和 OpenCode Go。只有 Home 调度 BeeBox、Brew 和原件存储。</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #173744; font-size: 22px; }
+    .h1 { font-size: 32px; font-weight: 700; }
+    .h2 { font-size: 26px; font-weight: 650; }
+    .body { font-size: 21px; fill: #425965; }
+    .small { font-size: 20px; fill: #435861; }
+    .light { fill: #fff8e8; }
+    .mint { fill: #afe3cf; }
+    .rust { fill: #a34323; }
+    .teal { fill: #126254; }
+    .bold { font-weight: 600; }
+    .line { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  </style>
+  <defs>
+    <g id="file" class="line" stroke="#337469" stroke-width="2">
+      <path d="M0 0H13L20 7V24H0ZM13 0V7H20M5 13H14M5 18H11"/>
+    </g>
+    <g id="plug" class="line" stroke="#b3542c">
+      <path d="M7 0V8M19 0V8M1 8H25M4 9V14A9 9 0 0 0 22 14V9M13 23V30"/>
+    </g>
+    <g id="down" class="line">
+      <path d="M-7-8L0 0L7-8"/>
+    </g>
+  </defs>
+  <rect width="1120" height="820" fill="#faf7ef"/>
 
-<!-- 第一行：MacBook、Cloudflare -->
-<g class="host"><rect x="40" y="40" width="360" height="160" rx="16"/><text class="th" x="60" y="64">MacBook Air · 随身</text></g>
-<g class="done"><rect x="56" y="96" width="166" height="66" rx="8"/><text class="th mid" x="139" y="118">DSH Desktop</text><text class="ts mid" x="139" y="141">AI 对话 · Beer · 发布 · 简报</text></g>
-<g class="done"><rect x="232" y="96" width="156" height="66" rx="8"/><text class="th mid" x="310" y="118">Obsidian</text><text class="ts mid" x="310" y="141">写作 · 内容库（只在本机）</text></g>
+  <!-- 官方宿主 -->
+  <rect x="36" y="28" width="1048" height="110" rx="20" fill="#173744"/>
+  <g class="line" stroke="#ffca79" transform="translate(68 58)">
+    <rect x="0" y="0" width="55" height="47" rx="6"/>
+    <path d="M16 0V47M6 10H10M6 17H10M27 13H45V28H36L30 33V28H27Z"/>
+  </g>
+  <text x="145" y="80" class="h1 light">DeepSeek Harness</text>
+  <text x="146" y="111" class="mint small">官方宿主 · 0.4.0-rc.2</text>
+  <path d="M504 51V115" stroke="#57727d" stroke-width="2"/>
+  <text x="544" y="76" class="light bold">原生对话与模型</text>
+  <text x="544" y="109" class="mint small">会话、草稿、流式回复</text>
+  <text x="825" y="76" class="light bold">工作区与权限</text>
+  <text x="825" y="109" class="mint small">目录选择、工具审批</text>
+  <g class="line" stroke="#526773">
+    <path d="M216 144V174M904 144V174"/>
+    <path d="M209 151L216 143L223 151M897 151L904 143L911 151"/>
+    <use href="#down" x="216" y="174"/><use href="#down" x="904" y="174"/>
+  </g>
 
-<g class="host"><rect x="480" y="40" width="160" height="160" rx="16"/><text class="th" x="500" y="64">Cloudflare</text></g>
-<g class="done"><rect x="495" y="88" width="130" height="86" rx="8"/><text class="th mid" x="560" y="110">发信服务</text><text class="ts mid" x="560" y="133">Worker · D1 · 定时</text><text class="ts mid" x="560" y="153">到点提醒 · 立即通知</text></g>
+  <!-- 插件向宿主注册技能，三种执行入口共享一个业务上下文 -->
+  <rect x="37" y="180" width="1046" height="320" rx="20" fill="#ffefd9" stroke="#e3b383" stroke-width="2"/>
+  <text x="67" y="226" class="h1 rust">Beer 插件</text>
+  <text x="1026" y="224" text-anchor="end" class="rust">四个技能　每日计划 · 素材整理 · 写作流程 · 每周复盘</text>
+  <g fill="#fffdfa" stroke="#e6c8a3" stroke-width="2">
+    <rect x="66" y="249" width="312" height="107" rx="13"/>
+    <rect x="404" y="249" width="312" height="107" rx="13"/>
+    <rect x="742" y="249" width="312" height="107" rx="13"/>
+  </g>
+  <g class="line" stroke="#b04f28">
+    <g transform="translate(90 273)">
+      <rect width="28" height="24" rx="4"/><path d="M0 8H28M9 8V24"/>
+    </g>
+    <path d="M438 273L427 285L438 296M449 273L460 285L449 296"/>
+    <g transform="translate(779 285)">
+      <circle r="14"/><path d="M0-8V0L7 4"/>
+    </g>
+  </g>
+  <text x="132" y="294" class="h2">工作台</text>
+  <text x="90" y="332" class="body">日程、素材、文章与发布</text>
+  <text x="476" y="294" class="h2">AI 工具</text>
+  <text x="428" y="332" class="body">随服务启停，最多 12 个</text>
+  <text x="808" y="294" class="h2">后台任务</text>
+  <text x="766" y="332" class="body">重复日程、录音图文取回</text>
+  <g class="line" stroke="#b3542c">
+    <path d="M222 357V390M560 357V390M898 357V390"/>
+    <use href="#down" x="222" y="390"/><use href="#down" x="560" y="390"/><use href="#down" x="898" y="390"/>
+  </g>
+  <rect x="66" y="396" width="988" height="78" rx="13" fill="#ffdaac"/>
+  <g class="line" stroke="#91401c" transform="translate(94 416)">
+    <path d="M0 10L20 0L40 10L20 20ZM0 19L20 29L40 19M0 28L20 38L40 28"/>
+  </g>
+  <text x="154" y="444" class="h2 rust">共享业务逻辑</text>
+  <text x="1025" y="443" text-anchor="end">当前资料库　·　文件读写　·　服务开关　·　任务回执</text>
 
-<line x1="402" y1="110" x2="476" y2="110" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label mid" x="440" y="96">建提醒</text>
-<path d="M402 300 H440 V178 H476" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label" x="448" y="232">发通知</text>
-<line x1="560" y1="202" x2="560" y2="256" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label" x="570" y="229">发给你</text>
+  <!-- 实线为本地读写，虚线为可选网络连接 -->
+  <path class="line" d="M222 475V547M215 484L222 476L229 484" stroke="#217464"/>
+  <use href="#down" x="222" y="547" stroke="#217464"/>
+  <path class="line" d="M744 475V547" stroke="#a54b27" stroke-dasharray="6 7"/>
+  <use href="#down" x="744" y="547" stroke="#a54b27"/>
+  <rect x="37" y="554" width="366" height="237" rx="19" fill="#e1f1e9" stroke="#93bfae" stroke-width="2"/>
+  <g class="line" stroke="#176658" transform="translate(66 580)">
+    <path d="M0 6Q0 2 4 2H15L20 8H34Q38 8 38 12V28Q38 32 34 32H4Q0 32 0 28ZM0 15H38"/>
+  </g>
+  <text x="120" y="606" class="h2 teal">本地资料库</text>
+  <text x="67" y="646" class="body">普通文件夹或 Obsidian 库</text>
+  <path d="M66 664H374" stroke="#a2cabc" stroke-width="2"/>
+  <use href="#file" x="69" y="688"/><use href="#file" x="69" y="732"/>
+  <text x="105" y="708" class="teal bold">日程.md</text>
+  <text x="105" y="752" class="teal bold">内容库 / 素材、文章…</text>
 
-<line x1="132" y1="164" x2="132" y2="256" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label" x="142" y="221">HTTP API · 上传 · 链接 · 取结果</text><text class="ts label" x="142" y="238">经 Tailscale（Beer 转发）</text>
-
-<!-- 第二行：Mac mini 网关、外部服务 -->
-<g class="host"><rect x="40" y="260" width="360" height="170" rx="16"/><text class="th" x="60" y="284">Mac mini · 网关 home（launchd）</text><text class="ts" x="60" y="402">只编排：不读写内容库 · 不调模型</text></g>
-<g class="done"><rect x="60" y="306" width="145" height="66" rx="8"/><text class="th mid" x="132" y="328">HTTP API</text><text class="ts mid" x="132" y="351">上传 · 链接入口 · 取结果</text></g>
-<g class="done"><rect x="220" y="306" width="165" height="66" rx="8"/><text class="th mid" x="302" y="328">分步调度（SQLite）</text><text class="ts mid" x="302" y="351">进度 · 断点重试 · 原件</text></g>
-
-<g class="ext"><rect x="480" y="260" width="160" height="170" rx="12"/><text class="th mid" x="560" y="290">外部服务</text><text class="ts mid" x="560" y="316">opencode go · 模型</text><text class="tx mid label" x="560" y="333">Beer 和 Brew 共用套餐</text><text class="ts mid" x="560" y="356">你的邮箱</text><text class="ts mid" x="560" y="379">Rin 博客 · 知乎 · 小红书</text><text class="tx mid label" x="560" y="396">由 Beer 发布</text><text class="tx mid label" x="560" y="414">视频平台（节点下载、抓取）</text></g>
-
-<!-- 第三行：NAS、Windows -->
-<line x1="110" y1="432" x2="110" y2="476" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label" x="118" y="455">WebDAV</text>
-<line x1="300" y1="432" x2="300" y2="476" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label" x="308" y="455">/v1 任务接口</text>
-<text class="ts label mid" x="225" y="455">千兆局域网</text>
-<line x1="560" y1="478" x2="560" y2="434" class="arr" marker-end="url(#arrow)"/>
-<text class="ts label end" x="552" y="455">下载 · 抓取 · 调模型</text>
-
-<g class="host"><rect x="40" y="480" width="160" height="130" rx="16"/><text class="th" x="60" y="504">NAS</text></g>
-<g class="done"><rect x="55" y="522" width="130" height="72" rx="8"/><text class="th mid" x="120" y="542">录音原件</text><text class="ts mid" x="120" y="563">路径可配置</text><text class="ts mid" x="120" y="580">只在局域网</text></g>
-
-<g class="host"><rect x="220" y="480" width="420" height="130" rx="16"/><text class="th" x="240" y="504">Windows 11 · 常开 · GPU</text></g>
-<g class="done"><rect x="240" y="522" width="180" height="72" rx="8"/><text class="th mid" x="330" y="542">BeeBox · 语音节点</text><text class="ts mid" x="330" y="563">GPU 转写 · 说话人分离</text><text class="ts mid" x="330" y="580">视频链接 · 媒体直链</text></g>
-<g class="done"><rect x="440" y="522" width="180" height="72" rx="8"/><text class="th mid" x="530" y="542">Brew · 内容节点</text><text class="ts mid" x="530" y="563">解析链接 · 采集图文</text><text class="ts mid" x="530" y="580">读图 · 全部摘要</text></g>
-
-<rect x="40" y="636" width="18" height="12" rx="3" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.5"/>
-<text class="ts label" x="66" y="642">已定或现有</text>
-<rect x="160" y="636" width="18" height="12" rx="3" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-<text class="ts label" x="186" y="642">第三方</text>
-<text class="ts label" x="260" y="642">MacBook 备份：时间机器</text>
-
+  <rect x="433" y="554" width="650" height="237" rx="19" fill="#fffdfa" stroke="#ce9569" stroke-dasharray="9 6" stroke-width="2"/>
+  <use href="#plug" x="461" y="578"/>
+  <text x="503" y="606" class="h2 rust">可选服务</text>
+  <text x="1052" y="604" text-anchor="end" class="body">默认关闭，可分别启用</text>
+  <path d="M461 624H1054" stroke="#ead6c2" stroke-width="2"/>
+  <text x="463" y="661" class="bold">Home 网关</text>
+  <path d="M602 653H645M636 646L645 653L636 660" class="line" stroke="#a14b27"/>
+  <text x="664" y="661" class="body">BeeBox 转写 · Brew 采集与摘要</text>
+  <text x="664" y="695" class="body">原件存储 · 任务通知</text>
+  <path d="M461 714H1054" stroke="#ead6c2" stroke-width="2"/>
+  <text x="463" y="759" class="bold">Beer 直连</text>
+  <text x="1052" y="759" text-anchor="end" class="body">网页采集 · 邮件提醒 · Rin · OpenCode Go</text>
 </svg>
