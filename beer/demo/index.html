@@ -15,17 +15,17 @@
   .demo-input { margin: 10px; border: 1px solid #e6dfd4; border-radius: 10px; background: #fff; padding: 8px 10px; min-height: 64px; max-height: 180px; overflow: auto; flex: none; white-space: pre-wrap; color: #2b2621; }
   .demo-input:empty::before { content: '和 AI 聊聊…'; color: #a39a8f; }
 </style>
-<!-- 宿主共享的 React（DSH Desktop 里由宿主提供，这里用 CDN 的 UMD 版） -->
+<!-- 宿主共享的 React（DSH 里由宿主提供，这里用 CDN 的 UMD 版） -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 </head>
 <body>
+<div style="position:fixed;bottom:0;left:0;z-index:10;color:#7c5432;background:#fff7eb;font:12px/1.7 sans-serif;padding:0 8px;pointer-events:none">演示模式 · 临时示例库和模拟服务，请勿输入真实资料或凭据</div>
 <div id="root"></div>
 <script>
 // 一个极简的「宿主」：只实现 Beer 面板用到的那几个接口。
 (function () {
   const h = React.createElement
-  const SESSION = 'demo-session'
 
   // 对话草稿：面板里「放进对话」的内容会出现在右侧输入框
   let draft = ''
@@ -42,42 +42,58 @@
       h('div', { className: 'demo-input' }, draft))
   }
 
-  const desktopWorkbenches = {
-    register(meta, Panel) {
-      ReactDOM.createRoot(document.getElementById('root'))
-        .render(h(Panel, { service: desktopWorkbenches, conversation: h(FakeChat) }))
+  const slots = {
+    inject(name, register) {
+      if (name === 'main') Array.from(register())
       return () => {}
     },
-    currentSession: () => SESSION,
-    ownsSession: id => id === SESSION,
-    isActive: () => true,
-    subscribe: () => () => {},
-    ensureSession: async () => SESSION,
-    createSession: async () => SESSION,
-    openSession: async () => SESSION,
-  }
-
-  const sessions = {
-    scope: () => ({
-      get: name => name === 'conversation'
-        ? { input: { for: () => ({ setDraft, state: { getSnapshot: () => ({ draft }) } }) } }
-        : undefined,
-    }),
-    list: { getSnapshot: () => ({ projectionsBySession: {} }), subscribe: () => () => {} },
+    register(meta, Panel) {
+      if (meta.name === 'main') {
+        ReactDOM.createRoot(document.getElementById('root')).render(h(Panel, {
+          SessionProvider: ({ children }) => children,
+          renderSlot: name => name === 'beer.chat' ? h(FakeChat) : null,
+          renderFactorySlot: (name, props) => name === 'directory.browser' && props.open
+            ? h('button', { className: 'beer-btn', onClick: props.onCancel }, '演示模式固定使用临时库，点此返回')
+            : null,
+        }))
+      }
+      return () => {}
+    },
   }
 
   window.__ModuleLoader__ = {
-    load({ factory }) {
+    async load({ factory }) {
+      const { workspacePath: path, workspaceId, sessionId } = await (await fetch('/api/beer/panel')).json()
+      const snapshot = getSnapshot => ({ getSnapshot, subscribe: () => () => {} })
+      const workspace = { path, workspaceId, defaultEnvironmentId: 'demo', sessionIds: [sessionId] }
+      const workspaces = {
+        create: async () => workspace,
+        list: snapshot(() => ({ items: [workspace], archivedSessionIds: [] })),
+        environments: snapshot(() => [{ environmentId: 'demo', resources: [{ path }] }]),
+      }
+      const byId = { [sessionId]: { cwd: path } }
+      const sessions = {
+        create: async () => {
+          const id = crypto.randomUUID()
+          workspace.sessionIds.push(id)
+          byId[id] = { cwd: path }
+          setDraft('')
+          return id
+        },
+        retain: id => ({ sessionId: id, ready: Promise.resolve(), release() {} }),
+        refresh: async () => {},
+        scope: () => ({
+          get: name => name === 'conversation'
+            ? { input: { for: () => ({ setDraft, state: { getSnapshot: () => ({ draft }) } }) } }
+            : undefined,
+        }),
+        list: snapshot(() => ({ phase: 'ready', byId, projectionsBySession: {} })),
+      }
       const mod = factory(name => {
         if (name === 'react') return React
         throw new Error('演示宿主没有提供 ' + name)
       })
-      mod.apply({
-        desktopWorkbenches,
-        sessions,
-        effect: fn => fn(),
-        get: name => name === 'uiWorkspace' ? { pickDirectory: async () => null } : name === 'sessions' ? sessions : undefined,
-      })
+      mod.apply({ slots, sessions, workspaces })
     },
   }
 })()

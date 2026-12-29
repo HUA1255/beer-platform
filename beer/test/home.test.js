@@ -1,4 +1,4 @@
-// 首页的接口测试（#23）：只通过 /api/beer/ 验证汇总结果——待发布文章、当天简报、编辑冲突、
+// 首页的接口测试（#23）：只通过 /api/beer/ 验证汇总结果——待发布文章、今天的未知之境（#92）、编辑冲突、
 // 录音进度、本周产出和规则积累；家里服务、模型都用 startFake 代替。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,7 +8,7 @@ import { startBeer, startFake, deadUrl, listFiles, makeTempDir } from './helpers
 
 const MODEL_PATH = 'POST /inference/go/openai/v1/chat/completions'
 const TODAY = '2026-11-06'
-const BRIEF_PATH = `内容库/选题简报/${TODAY}.md`
+const UNKNOWN_PATH = `内容库/未知之境/${TODAY}.md`
 const MAIN = '内容库/文章/2026-11-02-本周成稿/index.md'
 const CONFIRMED = '内容库/文章/2026-11-03-待确认/index.md'
 const OLD_DRAFT = '内容库/文章/2026-10-10-旧成稿/index.md'
@@ -49,24 +49,21 @@ const material = (title) => `---
 素材正文。
 `
 
-const BRIEF = `---
+const UNKNOWN = `---
 日期: ${TODAY}
-类型: 选题简报
-状态: 已生成
-生成时间: 2026-11-06T00:00:00.000Z
+类型: 未知之境
+标题: 深海里的鲸落
+提示词:
+生成时间: 2026-11-06T01:00:00.000Z
 ---
 
-# ${TODAY} 选题简报
+# 深海里的鲸落
 
-## 角度
+正文 [1]。
 
-### 1. 测试角度
-**为什么值得写：** 因为测试。
-**素材：** （没有指定素材）
+## 参考文献
 
-## 素材清单
-
-- （最近 30 天没有素材）
+[1] Whale fall. Wikipedia. <https://en.wikipedia.org/wiki/Whale_fall>（访问于 ${TODAY}）
 `
 
 const VAULT = {
@@ -80,8 +77,8 @@ const VAULT = {
   '内容库/素材/2026-11-01-周日素材/index.md': material('周日素材'),
   '内容库/素材/2026-10-05-旧素材/index.md': material('旧素材'),
   '内容库/素材/随手笔记/index.md': material('随手笔记'),
-  [BRIEF_PATH]: BRIEF,
-  '内容库/选题简报/2026-11-01.md': BRIEF.replaceAll(TODAY, '2026-11-01'),
+  [UNKNOWN_PATH]: UNKNOWN,
+  '内容库/未知之境/2026-11-01.md': UNKNOWN.replaceAll(TODAY, '2026-11-01'),
   '内容库/规则/硬规则.md': '# 我的硬规则\n\n- 硬规则一\n- 硬规则二\n',
   '内容库/规则/软规则.md': '# 我的软规则\n\n- 软规则一\n',
 }
@@ -97,7 +94,7 @@ async function emptyHome(t) {
   return startFake(t, { 'GET /recordings': () => ({ recordings: [] }) })
 }
 
-test('GET /home：汇总待确认发布、正在写、当天简报、本周产出和规则积累', async t => {
+test('GET /home：汇总待确认发布、正在写、今天的未知之境、本周产出和规则积累', async t => {
   const home = await emptyHome(t)
   const beer = await startBeer(t, {
     vault: VAULT,
@@ -161,8 +158,8 @@ test('GET /home：汇总待确认发布、正在写、当天简报、本周产�
     { path: TOPIC, title: '新选题', status: '选题', progress: 15 },
     { path: DRAFT, title: '草稿', status: '草稿', progress: 50 },
   ])
-  assert.deepEqual(res.body.tasks.brief, {
-    path: BRIEF_PATH, exists: true, generatedToday: true, title: '测试角度', angleCount: 1,
+  assert.deepEqual(res.body.tasks.unknown, {
+    path: UNKNOWN_PATH, exists: true, title: '深海里的鲸落', status: 'ready',
   })
   assert.deepEqual(res.body.tasks.editConflicts, [])
   assert.deepEqual(res.body.recordings, { online: true, processing: [], failedCount: 0 })
@@ -404,41 +401,6 @@ test('GET /home：换了库之后，旧库留下的编辑冲突不再显示', as
   assert.equal((await beer.api('GET', '/home')).body.tasks.editConflicts.length, 1)
 })
 
-test('POST /home/brief/regenerate：调模型生成当天简报，返回路径、正文和角度并写入文件', async t => {
-  const angles = [
-    { title: '首页要能一眼看完', why: '待办集中在一处。', materials: ['内容库/素材/2026-11-05-周会'] },
-    { title: '录音进度别藏起来', why: '转写要等，进度要能看见。', materials: [] },
-  ]
-  const model = await startFake(t, {
-    [MODEL_PATH]: () => ({ choices: [{ message: { content: JSON.stringify({ angles }) } }] }),
-  })
-  const beer = await startBeer(t, {
-    vault: {
-      '内容库/素材/2026-11-05-周会/index.md': material('周会'),
-    },
-    config: { homeApiBase: await deadUrl(t), opencodeGoBase: model.url },
-    secrets: { 'home-api-key': 'home-key', 'opencode-go-api-key': 'go-key' },
-    now: () => new Date('2026-11-06T10:00:00Z'),
-  })
-
-  const res = await beer.api('POST', '/home/brief/regenerate')
-
-  assert.equal(res.status, 200)
-  assert.equal(res.body.path, BRIEF_PATH)
-  assert.deepEqual(res.body.angles, angles)
-  assert.match(res.body.content, new RegExp(`# ${TODAY} 选题简报`))
-  assert.match(res.body.content, /首页要能一眼看完/)
-  assert.equal(await readFile(join(beer.vault, BRIEF_PATH), 'utf8'), res.body.content)
-  // 简报输入只用库里的素材，带上了日期。
-  const sent = model.requests[0].body
-  assert.match(JSON.stringify(sent.messages), new RegExp(TODAY))
-  // 首页随后看到今天的简报已经生成。
-  const home = await beer.api('GET', '/home')
-  assert.deepEqual(home.body.tasks.brief, {
-    path: BRIEF_PATH, exists: true, generatedToday: true, title: '首页要能一眼看完', angleCount: 2,
-  })
-})
-
 test('GET /home：待转正的规则计入规则积累', async t => {
   const articlePath = '内容库/文章/2026-11-06-规则测试/index.md'
   const zhihuPath = '内容库/文章/2026-11-06-规则测试/知乎.md'
@@ -472,92 +434,6 @@ test('GET /home：待转正的规则计入规则积累', async t => {
 
   assert.equal(home.status, 200)
   assert.deepEqual(home.body.rules, { enabled: true, hard: 0, soft: 0, pending: 1 })
-})
-
-test('GET /home：今天还没有选题简报时 exists 和 generatedToday 都是 false，路径仍是今天', async t => {
-  const home = await emptyHome(t)
-  const beer = await startBeer(t, {
-    vault: { '内容库/选题简报/2026-11-05.md': BRIEF.replaceAll(TODAY, '2026-11-05') },
-    config: { homeApiBase: home.url },
-    secrets: { 'home-api-key': 'home-key' },
-    now: () => new Date('2026-11-06T10:00:00Z'),
-  })
-
-  const res = await beer.api('GET', '/home')
-
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body.tasks.brief, {
-    path: BRIEF_PATH, exists: false, generatedToday: false, title: null, angleCount: 0,
-  })
-  assert.deepEqual(res.body.tasks.writing, [])
-  assert.deepEqual(res.body.tasks.publishPending, [])
-  assert.deepEqual(res.body.tasks.editConflicts, [])
-  assert.deepEqual(res.body.week, { since: '2026-11-02', materials: 0, drafts: 0, published: 0 })
-  assert.deepEqual(res.body.rules, { enabled: false, hard: 0, soft: 0, pending: 0 })
-})
-
-test('GET /home?ensure=1：今天没有简报时生成一次并写文件，同一天再打开不重复调模型', async t => {
-  const model = await startFake(t, {
-    [MODEL_PATH]: () => ({
-      choices: [{ message: { content: JSON.stringify({ angles: [{ title: '首页要自动出简报', why: '每天第一次打开就该有。', materials: [] }] }) } }],
-    }),
-  })
-  const home = await emptyHome(t)
-  const beer = await startBeer(t, {
-    vault: {},
-    config: { homeApiBase: home.url, opencodeGoBase: model.url },
-    secrets: { 'home-api-key': 'home-key', 'opencode-go-api-key': 'go-key' },
-    now: () => new Date('2026-11-06T10:00:00Z'),
-  })
-
-  const first = await beer.api('GET', '/home?ensure=1')
-
-  assert.equal(first.status, 200)
-  assert.deepEqual(first.body.tasks.brief, {
-    path: BRIEF_PATH, exists: true, generatedToday: true, title: '首页要自动出简报', angleCount: 1,
-  })
-  assert.match(await readFile(join(beer.vault, BRIEF_PATH), 'utf8'), /首页要自动出简报/)
-  assert.equal(model.requests.length, 1)
-
-  const second = await beer.api('GET', '/home?ensure=1')
-
-  assert.equal(second.status, 200)
-  assert.deepEqual(second.body.tasks.brief, {
-    path: BRIEF_PATH, exists: true, generatedToday: true, title: '首页要自动出简报', angleCount: 1,
-  })
-  assert.equal(model.requests.length, 1, '同一天文件已存在时不再调模型')
-  // 首页其余部分照常返回。
-  assert.deepEqual(second.body.tasks.publishPending, [])
-  assert.equal(second.body.date, TODAY)
-})
-
-test('GET /home?ensure=1：模型失败时首页仍 200，tasks.brief 带 error，不写半成品', async t => {
-  const model = await startFake(t, {
-    [MODEL_PATH]: () => ({ status: 500, body: { error: 'boom' } }),
-  })
-  const home = await emptyHome(t)
-  const beer = await startBeer(t, {
-    vault: {},
-    config: { homeApiBase: home.url, opencodeGoBase: model.url },
-    secrets: { 'home-api-key': 'home-key', 'opencode-go-api-key': 'go-key' },
-    now: () => new Date('2026-11-06T10:00:00Z'),
-  })
-
-  const res = await beer.api('GET', '/home?ensure=1')
-
-  assert.equal(res.status, 200)
-  assert.equal(res.body.date, TODAY)
-  assert.equal(res.body.tasks.brief.path, BRIEF_PATH)
-  assert.equal(res.body.tasks.brief.exists, false)
-  assert.equal(res.body.tasks.brief.generatedToday, false)
-  assert.equal(res.body.tasks.brief.title, null)
-  assert.equal(res.body.tasks.brief.angleCount, 0)
-  assert.equal(typeof res.body.tasks.brief.error, 'string')
-  assert.match(res.body.tasks.brief.error, /返回 500/)
-  assert.deepEqual(await listFiles(beer.vault), [], '生成失败不能写简报文件')
-  // 其他汇总照常可读。
-  assert.deepEqual(res.body.tasks.publishPending, [])
-  assert.equal(res.body.recordings.online, true)
 })
 
 test('GET /home：带上日程汇总（今天几件 / 几件逾期 / 本周还有几件到期），完整列表在 /schedule', async t => {
@@ -605,4 +481,70 @@ test('GET /home：还没有 日程.md 时日程汇总是 0，不建文件', asyn
     summary: { today: 0, overdue: 0, dueThisWeek: 0, unscheduled: 0 },
   })
   assert.deepEqual(await listFiles(beer.vault), [])
+})
+
+// ---- 今天的未知之境（#92）：首页只汇总状态，详细流程在 unknown.test.js ----
+
+test('GET /home：今天还没有未知之境、也没开始写时 status 是 none，不提交', async t => {
+  const home = await emptyHome(t)
+  const beer = await startBeer(t, {
+    vault: { '内容库/未知之境/2026-11-05.md': UNKNOWN.replaceAll(TODAY, '2026-11-05') },
+    config: { homeApiBase: home.url },
+    secrets: { 'home-api-key': 'home-key' },
+    now: () => new Date('2026-11-06T10:00:00Z'),
+  })
+
+  const res = await beer.api('GET', '/home')
+
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.tasks.unknown, { path: UNKNOWN_PATH, exists: false, title: null, status: 'none' })
+  assert.equal(home.requests.filter(r => r.path.startsWith('/essays')).length, 0)
+})
+
+test('GET /home?ensure=1：今天没有就向家里提交一篇，状态 running；写好后变 ready', async t => {
+  let essay = { id: 'e1', status: 'running' }
+  const home = await startFake(t, {
+    'GET /recordings': () => ({ recordings: [] }),
+    'POST /essays': () => ({ status: 201, body: { id: 'e1', status: 'running' } }),
+    'GET /essays/e1': () => essay,
+    'DELETE /essays/e1': () => ({ status: 204, body: undefined }),
+  })
+  const beer = await startBeer(t, {
+    vault: {},
+    config: { homeApiBase: home.url },
+    secrets: { 'home-api-key': 'home-key' },
+    now: () => new Date('2026-11-06T10:00:00Z'),
+  })
+
+  const first = await beer.api('GET', '/home?ensure=1')
+
+  assert.equal(first.status, 200)
+  assert.deepEqual(first.body.tasks.unknown, { path: UNKNOWN_PATH, exists: false, title: null, status: 'running' })
+  assert.equal(home.requests.filter(r => r.method === 'POST' && r.path === '/essays').length, 1)
+
+  essay = { id: 'e1', status: 'succeeded', result: { kind: 'essay', title: '首页上的文章', markdown: '正文 [1]。',
+    references: [{ n: 1, title: 'A', url: 'https://a.example', site: 'A', accessed_at: '2026-11-06' }] } }
+  const second = await beer.api('GET', '/home?ensure=1')
+
+  assert.deepEqual(second.body.tasks.unknown, { path: UNKNOWN_PATH, exists: true, title: '首页上的文章', status: 'ready' })
+  assert.equal(home.requests.filter(r => r.method === 'POST' && r.path === '/essays').length, 1, '同一天不重复提交')
+  assert.match(await readFile(join(beer.vault, UNKNOWN_PATH), 'utf8'), /# 首页上的文章/)
+})
+
+test('GET /home?ensure=1：家里连不上时首页仍 200，tasks.unknown 是 failed 带原因，不写文件', async t => {
+  const beer = await startBeer(t, {
+    vault: {},
+    config: { homeApiBase: await deadUrl(t) },
+    secrets: { 'home-api-key': 'home-key' },
+    now: () => new Date('2026-11-06T10:00:00Z'),
+  })
+
+  const res = await beer.api('GET', '/home?ensure=1')
+
+  assert.equal(res.status, 200)
+  assert.equal(res.body.tasks.unknown.status, 'failed')
+  assert.equal(res.body.tasks.unknown.exists, false)
+  assert.match(res.body.tasks.unknown.error, /家里暂时连不上/)
+  assert.deepEqual(await listFiles(beer.vault), [])
+  assert.deepEqual(res.body.tasks.publishPending, [])
 })

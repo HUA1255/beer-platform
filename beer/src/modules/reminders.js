@@ -130,8 +130,8 @@ async function reminderKey(ctx) {
 
 /** 调云端提醒服务，返回 JSON；连不上抛 502 reminder_unreachable，云端报错原样带中文消息。 */
 export async function reminderJson(ctx, method, path, body) {
+  const base = ctx.config.reminderApiBase
   const key = await reminderKey(ctx)
-  const base = String(ctx.config.reminderApiBase ?? '').replace(/\/+$/, '')
   if (!base) throw new HttpError(503, 'reminder_not_configured', '还没配置提醒服务地址（reminderApiBase）')
   let res
   try {
@@ -139,7 +139,7 @@ export async function reminderJson(ctx, method, path, body) {
       method,
       headers: { authorization: `Bearer ${key}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      redirect: 'error', signal: ctx.services.signal('reminder', CALL_TIMEOUT_MS),
     })
   } catch {
     throw new HttpError(502, 'reminder_unreachable', REMINDER_DOWN)

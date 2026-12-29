@@ -34,7 +34,8 @@ test('设置：返回注入的插件配置项和各密钥是否已存，不泄�
 
 test('设置：读钥匙串出错时标为 error，接口照常返回', async t => {
   const beer = await startBeer(t, {
-    secrets: { get: async name => { if (name === 'rin-admin-password') throw new Error('locked'); return undefined } },
+    config: { rinApiBase: 'https://blog.test' },
+    secrets: { get: async name => { if (name.startsWith('rin-admin-password@')) throw new Error('locked'); return undefined } },
   })
 
   const res = await beer.api('GET', '/settings')
@@ -58,7 +59,7 @@ esac
 `)
   await chmod(security, 0o755)
   const store = keychainStore('beer-test', { securityPath: security })
-  const beer = await startBeer(t, { secrets: store })
+  const beer = await startBeer(t, { config: { homeApiBase: 'https://home.test', opencodeGoBase: 'https://go.test' }, secrets: store })
 
   const res = await beer.api('GET', '/settings')
   assert.equal(res.body.secrets['home-api-key'], 'present')
@@ -77,7 +78,7 @@ esac
 
 test('保存密钥：写进钥匙串，回包只有状态不带值，之后 GET 显示已存', async t => {
   const store = {}
-  const beer = await startBeer(t, { secrets: store })
+  const beer = await startBeer(t, { config: { homeApiBase: 'https://home.test', opencodeGoBase: 'https://go.test' }, secrets: store })
 
   const res = await beer.api('PUT', '/settings/secrets/opencode-go-api-key', { value: '  sk-new key$"\'\\中  ' })
 
@@ -92,7 +93,7 @@ test('保存密钥：写进钥匙串，回包只有状态不带值，之后 GET 
 
 test('保存密钥：未知账号名 404，空值 / 非字符串 / 含换行 400，钥匙串不变', async t => {
   const store = { 'home-api-key': 'old' }
-  const beer = await startBeer(t, { secrets: store })
+  const beer = await startBeer(t, { config: { homeApiBase: 'https://home.test', opencodeGoBase: 'https://go.test' }, secrets: store })
 
   const unknown = await beer.api('PUT', '/settings/secrets/nope', { value: 'x' })
   assert.equal(unknown.status, 404)
@@ -108,6 +109,7 @@ test('保存密钥：未知账号名 404，空值 / 非字符串 / 含换行 400
 
 test('保存密钥：写钥匙串失败回 500 keychain_write_failed，不带原始错误', async t => {
   const beer = await startBeer(t, {
+    config: { homeApiBase: 'https://home.test' },
     secrets: { get: async () => undefined, set: async () => { throw new Error('stderr: secret-in-error') } },
   })
 

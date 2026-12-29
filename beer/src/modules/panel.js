@@ -1,22 +1,30 @@
 // 面板状态：分页列表、各分页对话栏展开 / 收起、本工作台的会话编号。
-//   GET    /api/beer/panel                → { tabs: [{ id, title, folder } | { id, title, folder, custom: true, style }], chatCollapsed, sessionId }
+//   GET    /api/beer/panel                → { tabs: [{ id, title, folder } | { id, title, folder, custom: true, style }], chatCollapsed, vaultPath, vaultScope, workspacePath, sessionId, workspaceId }
 //   POST   /api/beer/panel/tabs { title, folder, style } → 201 新分页
 //   DELETE /api/beer/panel/tabs/:id       → 只删自定义分页，固定分页 403
 //   PUT    /api/beer/panel/chat/:tab { collapsed: boolean }
-//   PUT    /api/beer/panel/session { sessionId: string }
+//   PUT    /api/beer/panel/session { path, workspaceId, sessionId }
 // folder 是分页绑定的库内文件夹（相对库根目录，用 / 分隔），面板用 /api/beer/library/folder 列出。
-// 自定义分页（「＋」）存在数据目录里，追加在 8 个固定分页之后，按添加顺序；chatCollapsed 同样按 id 记。
+// 自定义分页（「＋」）存在数据目录里，追加在 9 个固定分页之后，按添加顺序；chatCollapsed 同样按 id 记。
 // 固定分页第一版不能排序、隐藏、删除。
 import { randomBytes } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { HttpError, reply } from '../http/router.js'
 import { locate } from './library.js'
+import { resolveVault, vaultScope } from './vault.js'
+
+// 旧宿主的 session.json 没有库和工作区归属，保留原文件供回退，不沿用其中的编号。
+function sessionKey(path) {
+  return 'session-' + vaultScope(path)
+}
 
 export const FIXED_TABS = [
   { id: 'home', title: '首页', folder: '内容库' },
   { id: 'recordings', title: '录音', folder: '内容库/素材' },
   { id: 'materials', title: '素材', folder: '内容库/素材' },
   { id: 'topics', title: '选题', folder: '内容库/选题简报' },
+  { id: 'unknown', title: '未知之境', folder: '内容库/未知之境' },
   { id: 'articles', title: '文章', folder: '内容库/文章' },
   { id: 'publish', title: '发布', folder: '内容库/文章' },
   { id: 'rules', title: '规则', folder: '内容库/规则' },
@@ -30,7 +38,7 @@ const TITLE_MAX = 40
 const STYLES = new Set(['note', 'list'])
 
 /**
- * 当前全部分页：8 个固定分页在前，自定义分页按添加顺序追加。
+ * 当前全部分页：9 个固定分页在前，自定义分页按添加顺序追加。
  * 搜索等模块用它把库里的文件归到分页，不要在别处另抄一份分页表。
  */
 export async function listTabs(ctx) {
@@ -43,8 +51,14 @@ export function register(router, ctx) {
     const saved = (await ctx.state.get('chat-collapsed')) ?? {}
     const chatCollapsed = {}
     for (const tab of tabs) chatCollapsed[tab.id] = saved[tab.id] ?? CHAT_COLLAPSED_BY_DEFAULT.has(tab.id)
-    const session = await ctx.state.get('session')
-    return { tabs, chatCollapsed, sessionId: session?.sessionId ?? null }
+    const vault = await ctx.state.get('vault')
+    // DSH 的工作区与会话使用物理路径，用户选择的路径可能包含符号链接。
+    const workspacePath = vault?.path ? await realpath(vault.path).catch(() => null) : null
+    const session = workspacePath && await ctx.state.get(sessionKey(workspacePath))
+    return {
+      tabs, chatCollapsed, vaultPath: vault?.path ?? null, vaultScope: vaultScope(vault?.path), workspacePath,
+      sessionId: session?.sessionId ?? null, workspaceId: session?.workspaceId ?? null,
+    }
   })
 
   router.post('/panel/tabs', async req => {
@@ -99,11 +113,19 @@ export function register(router, ctx) {
   })
 
   router.put('/panel/session', async req => {
-    const { sessionId } = await req.json()
+    const { sessionId, workspaceId, path } = await req.json()
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256) {
       throw new HttpError(400, 'session_invalid', 'sessionId 必须是非空字符串')
     }
-    await ctx.state.set('session', { sessionId })
+    const vault = await resolveVault(ctx)
+    // 兼容仅传 sessionId 的旧接口，官方面板只会恢复同时带工作区的记录。
+    if (path !== undefined || workspaceId !== undefined) {
+      if (typeof workspaceId !== 'string' || !workspaceId.trim() || workspaceId.length > 256) {
+        throw new HttpError(400, 'workspace_invalid', '未指定会话所属的工作区')
+      }
+      if (path !== vault) throw new HttpError(409, 'vault_changed', '资料库已更换，请重新打开工作台')
+    }
+    await ctx.state.set(sessionKey(await realpath(vault)), { sessionId, workspaceId })
     return { sessionId }
   })
 }

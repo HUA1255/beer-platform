@@ -142,8 +142,8 @@ test('建日程：一次确认建多条，写进 日程.md 并清掉待确认', 
   const content = await readFile(join(beer.vault, SCHEDULE), 'utf8')
   const rows = content.trimEnd().split('\n')
   assert.equal(rows.length, 2)
-  assert.match(rows[0], /^- \[ \] 10:00–11:00 某公司终面 #面试 %%beer id=[0-9a-f]{10} src=对话 remind=default%% 📅 2026-11-20$/)
-  assert.match(rows[1], /^- \[ \] 14:00–15:00 另一家公司一面 #面试 %%beer id=[0-9a-f]{10} src=对话 remind=default%% 📅 2026-11-18$/)
+  assert.match(rows[0], /^- \[ \] 10:00–11:00 某公司终面 #面试 %%beer id=[0-9a-f]{10} src=对话 remind=off%% 📅 2026-11-20$/)
+  assert.match(rows[1], /^- \[ \] 14:00–15:00 另一家公司一面 #面试 %%beer id=[0-9a-f]{10} src=对话 remind=off%% 📅 2026-11-18$/)
 
   assert.deepEqual(await listPendingSchedules(beer.context), [], '执行成功后清掉待确认')
 })

@@ -1,19 +1,19 @@
 # Beer Platform
 
-用户的个人工作台系统：把转录、提醒、内容创作这些服务和工作流放在自己的几台机器和云端上，通过 DSH Desktop 使用。
+个人写作工作台及其可选服务。Beer 0.2.0 使用官方 DeepSeek Harness，0.1.x 使用社区版 DSH Desktop。
 
 ## 系统
 
 **Beer Platform**：
-整个个人工作台系统，包括 MacBook 上的界面、家里的服务和云端的发信服务。
+整个个人工作台系统，包括本地界面、可选的 Home 和发信服务。
 _Avoid_：工作台（单说"工作台"时指 Beer）、个人工作台
 
 **Beer**：
-DSH Desktop 里的那个工作台包，也就是 Beer Platform 在 MacBook 上的界面。整个系统只有这一个包。
+在官方 DeepSeek Harness 中运行的工作台插件，包含本地业务、界面、工具和技能。
 _Avoid_：面板包、插件（Beer 技术上也是一个 dsh 插件，但讨论时叫 Beer）
 
 **分页**：
-Beer 顶部横排的一页，比如首页、录音、发布、回收站。每个分页绑定 Obsidian 库里的一个文件夹。
+Beer 顶部横排的一页，比如首页、录音、发布、回收站。资料库可以是普通文件夹或 Obsidian 库。
 _Avoid_：标签页、Tab、栏
 
 **发信服务**：

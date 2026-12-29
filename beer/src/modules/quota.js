@@ -15,6 +15,7 @@ const WINDOWS = [
 
 export function register(router, ctx) {
   router.get('/quota', async () => {
+    const base = ctx.config.opencodeGoBase
     let key
     try {
       key = await ctx.secrets.get('opencode-go-api-key')
@@ -22,10 +23,10 @@ export function register(router, ctx) {
       throw new HttpError(503, 'quota_keychain_error', '读不出钥匙串里的 opencode go API key（钥匙串可能已锁定）')
     }
     if (!key) throw new HttpError(503, 'quota_no_key', '钥匙串里还没有 opencode go 的 API key（账号名 opencode-go-api-key）')
-    const url = ctx.config.opencodeGoBase.replace(/\/+$/, '') + USAGE_PATH
+    const url = base + USAGE_PATH
     let res
     try {
-      res = await ctx.fetch(url, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(TIMEOUT_MS) })
+      res = await ctx.fetch(url, { headers: { authorization: `Bearer ${key}` }, redirect: 'error', signal: ctx.services.signal('opencode', TIMEOUT_MS) })
     } catch {
       throw new HttpError(502, 'quota_unreachable', '连不上 opencode go，限额查询失败')
     }

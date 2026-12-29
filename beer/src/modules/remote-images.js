@@ -106,8 +106,8 @@ function isOwnHost(hostname, ownHosts) {
   return ownHosts.some(own => host === own || host.endsWith('.' + own))
 }
 
-/** 代码区间 [start, end)：围栏代码块（``` / ~~~，没闭合就到文末）和行内代码。 */
-function codeRanges(body) {
+/** 代码区间 [start, end)：围栏代码块（``` / ~~~，没闭合就到文末）和行内代码。publish.js 找 ![[图片]] 时也用。 */
+export function codeRanges(body) {
   const ranges = []
   const lineRe = /[^\n]*(?:\n|$)/g
   let fence = null
@@ -168,7 +168,7 @@ async function downloadImage(ctx, href) {
         redirect: 'manual',
         headers: { 'user-agent': USER_AGENT, accept: 'image/*' },
         referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        signal: ctx.services.signal('rin', DOWNLOAD_TIMEOUT_MS),
       })
     } catch (e) {
       throw new DownloadError(e?.name === 'TimeoutError' ? '超时' : '连不上')

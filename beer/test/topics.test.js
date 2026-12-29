@@ -1,11 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { startBeer, startFake, deadUrl, listFiles } from './helpers/beer.js'
+import { startBeer, startFake, listFiles } from './helpers/beer.js'
 
 const MODEL_PATH = 'POST /inference/go/openai/v1/chat/completions'
-const BRIEF_PATH = '内容库/选题简报/2026-11-06.md'
 const MATERIAL_MEETING = '内容库/素材/2026-11-04-周会'
 const MATERIAL_FEEDBACK = '内容库/素材/2026-11-05-读者反馈'
 
@@ -128,148 +127,6 @@ function materialLines(content) {
     .filter(Boolean)
 }
 
-test('选题简报：第一次 ensure=1 生成并写文件，角度、素材清单和 frontmatter 都对', async t => {
-  const model = await startFakeModel(t)
-  const beer = await newBeer(t, model)
-
-  const res = await beer.api('GET', '/topics?ensure=1')
-
-  assert.equal(res.status, 200)
-  assert.equal(model.calls(), 1)
-  assert.equal(res.body.date, '2026-11-06')
-  assert.equal(res.body.briefPath, BRIEF_PATH)
-  assert.equal(res.body.exists, true)
-  assert.deepEqual(res.body.angles.map(a => a.title), ANGLES.map(a => a.title))
-  assert.equal(res.body.angles[0].why, ANGLES[0].why)
-  assert.deepEqual(res.body.angles[0].materials, [MATERIAL_MEETING])
-  assert.deepEqual(res.body.topics, [])
-
-  const content = await readFile(join(beer.vault, BRIEF_PATH), 'utf8')
-  assert.equal(res.body.content, content)
-  const { meta, body } = parseNote(content)
-  assert.equal(meta['日期'], '2026-11-06')
-  assert.equal(meta['类型'], '选题简报')
-  assert.equal(meta['状态'], '已生成')
-  assert.match(body, /## 角度/)
-  assert.match(body, /小团队别先上自动化/)
-  assert.match(body, /## 素材清单/)
-  assert.match(body, /\[\[内容库\/素材\/2026-11-04-周会\]\]/)
-  assert.match(body, /\[\[内容库\/素材\/2026-11-05-读者反馈\]\]/)
-
-  // 发给模型的请求：带素材、笔记、读者反馈和 JSON 输出要求。
-  const request = model.requests[0]
-  assert.equal(request.headers.authorization, 'Bearer go-key')
-  const prompt = request.body.messages.map(m => m.content).join('\n')
-  assert.match(prompt, /周会记录/)
-  assert.match(prompt, /录音/)
-  assert.match(prompt, /AI 工具/)
-  assert.match(prompt, /读者反馈/)
-  assert.match(prompt, /读者来信/)
-  assert.match(prompt, /卡片笔记/)
-  assert.match(prompt, /写作是把想法写下来再整理/)
-  assert.match(prompt, /angles/)
-  assert.match(prompt, /why/)
-  assert.doesNotMatch(prompt, /不该出现的回收站笔记/)
-  assert.doesNotMatch(prompt, /不该出现的文章正文/)
-  assert.doesNotMatch(prompt, /不该出现的旧简报/)
-  assert.doesNotMatch(prompt, /不该出现的过期素材/, '只取最近 30 天的素材')
-  assert.doesNotMatch(prompt, /超过四百字的标记/, '笔记只取前 400 字')
-  // 读者反馈排在别的素材前面。
-  assert.ok(prompt.indexOf('读者来信') < prompt.indexOf('周会记录'))
-})
-
-test('选题简报：第二次 ensure=1 直接返回已有文件，不再调模型', async t => {
-  const model = await startFakeModel(t)
-  const beer = await newBeer(t, model)
-
-  const first = await beer.api('GET', '/topics?ensure=1')
-  const second = await beer.api('GET', '/topics?ensure=1')
-
-  assert.equal(first.status, 200)
-  assert.equal(second.status, 200)
-  assert.equal(second.body.exists, true)
-  assert.equal(second.body.content, first.body.content)
-  assert.equal(second.body.angles.length, ANGLES.length)
-  assert.equal(model.calls(), 1)
-})
-
-test('选题简报：不带 ensure 时不会生成；文件不存在就如实返回 exists=false', async t => {
-  const model = await startFakeModel(t)
-  const beer = await newBeer(t, model)
-
-  const res = await beer.api('GET', '/topics')
-
-  assert.equal(res.status, 200)
-  assert.equal(res.body.exists, false)
-  assert.equal(res.body.content, null)
-  assert.deepEqual(res.body.angles, [])
-  assert.equal(model.calls(), 0)
-  assert.equal((await vaultFiles(beer)).includes(BRIEF_PATH), false)
-})
-
-test('选题简报：regenerate 强制重新调模型并覆盖当天文件', async t => {
-  const model = await startFakeModel(t, call => JSON.stringify({
-    angles: [{ title: `第 ${call} 版角度`, why: `第 ${call} 次生成。`, materials: [] }],
-  }))
-  const beer = await newBeer(t, model)
-  await beer.api('GET', '/topics?ensure=1')
-
-  const res = await beer.api('POST', '/topics/brief/regenerate')
-
-  assert.equal(res.status, 200)
-  assert.equal(res.body.exists, true)
-  assert.equal(model.calls(), 2)
-  assert.deepEqual(res.body.angles.map(a => a.title), ['第 2 版角度'])
-  const content = await readFile(join(beer.vault, BRIEF_PATH), 'utf8')
-  assert.match(content, /第 2 版角度/)
-  assert.doesNotMatch(content, /第 1 版角度/)
-})
-
-test('选题简报：模型回的不是 JSON 时把原文写进正文并标「模型输出未解析」，angles 为空', async t => {
-  const model = await startFakeModel(t, () => '这是模型随手写的一段话，不是 JSON。')
-  const beer = await newBeer(t, model)
-
-  const res = await beer.api('GET', '/topics?ensure=1')
-
-  assert.equal(res.status, 200)
-  assert.deepEqual(res.body.angles, [])
-  assert.match(res.body.content, /模型输出未解析/)
-  assert.match(res.body.content, /这是模型随手写的一段话，不是 JSON。/)
-  const content = await readFile(join(beer.vault, BRIEF_PATH), 'utf8')
-  assert.equal(content, res.body.content)
-  assert.match(content, /类型: 选题简报/)
-})
-
-test('选题简报：模型不可用又没有当天文件时不写半成品；已有文件时不动它并回明确错误', async t => {
-  let fail = false
-  const model = await startFakeModel(t, () => (fail
-    ? { status: 500, body: { error: 'boom' } }
-    : JSON.stringify({ angles: ANGLES })))
-
-  // 没有当天文件：生成失败，库里不能出现 选题简报 下的任何文件。
-  const broken = await startBeer(t, {
-    vault: VAULT,
-    config: { opencodeGoBase: await deadUrl(t) },
-    secrets: { 'opencode-go-api-key': 'go-key' },
-    now: () => new Date('2026-11-06T10:00:00Z'),
-  })
-  const res = await broken.api('GET', '/topics?ensure=1')
-  assert.equal(res.status, 502)
-  assert.equal(res.body.error.code, 'model_unreachable')
-  assert.equal((await vaultFiles(broken)).some(p => p.startsWith('内容库/选题简报/2026-11-06')), false)
-
-  // 已有当天文件：重新生成失败，文件逐字节不变。
-  const beer = await newBeer(t, model)
-  const first = await beer.api('GET', '/topics?ensure=1')
-  assert.equal(first.status, 200)
-  fail = true
-  const before = await readFile(join(beer.vault, BRIEF_PATH))
-  const again = await beer.api('POST', '/topics/brief/regenerate')
-  assert.equal(again.status, 502)
-  assert.equal(again.body.error.code, 'model_upstream_error')
-  assert.deepEqual(await readFile(join(beer.vault, BRIEF_PATH)), before)
-})
-
 test('选角度建选题：新建状态为「选题」的文章，正文是 # 标题加「为什么值得写」引用，frontmatter 带素材链接', async t => {
   const model = await startFakeModel(t)
   const beer = await newBeer(t, model)
@@ -351,18 +208,6 @@ test('选角度建选题：skipMissing 时跳过笔记路径和不存在的素�
     '---\n标题: 全是笔记\n状态: 选题\n日期: 2026-11-06\n---\n\n# 全是笔记\n')
 })
 
-test('简报提示词：明确笔记不能填进 materials', async t => {
-  let prompt = ''
-  const model = await startFakeModel(t, (_n, body) => {
-    prompt = body.messages.map(m => m.content).join('\n')
-    return JSON.stringify({ angles: ANGLES })
-  })
-  const beer = await newBeer(t, model)
-  await beer.api('GET', '/topics?ensure=1')
-  assert.match(prompt, /「笔记」一节里的路径不是素材，不要填进 materials/)
-  assert.match(prompt, /## 笔记（每个只给前 400 字；只作参考，不能填进 materials）/)
-})
-
 test('多选素材放进选题：合并去重，正文和其余 frontmatter 逐字不变，素材一侧不写反向记录', async t => {
   const model = await startFakeModel(t)
   const beer = await newBeer(t, model)
@@ -419,21 +264,24 @@ test('多选素材放进选题：只接受状态为「选题」的文章，也�
   assert.equal(await readFile(join(beer.vault, created.body.path), 'utf8'), `---\n标题: 素材校验\n状态: 选题\n日期: 2026-11-06\n---\n\n# 素材校验\n`)
 })
 
-test('和 AI 讨论角度：返回带当天简报和角度的 prompt，不调模型', async t => {
+test('选题分页不再生成简报（#92）：GET /topics 只列选题文章，不调模型、不写文件，旧简报原样保留', async t => {
   const model = await startFakeModel(t)
-  const beer = await newBeer(t, model)
-  await beer.api('GET', '/topics?ensure=1')
+  const oldBrief = '---\n类型: 选题简报\n---\n\n# 2026-11-01 选题简报\n\n旧角度\n'
+  const beer = await newBeer(t, model, { vault: { ...VAULT, '内容库/选题简报/2026-11-01.md': oldBrief } })
+  const before = await vaultFiles(beer)
 
-  const res = await beer.api('GET', '/topics/discuss?angle=' + encodeURIComponent('会议纪要到底谁来写') + '&why=' + encodeURIComponent('读者来信问到了写作分工。'))
+  const res = await beer.api('GET', '/topics?ensure=1')
 
   assert.equal(res.status, 200)
-  assert.equal(typeof res.body.prompt, 'string')
-  assert.match(res.body.prompt, /会议纪要到底谁来写/)
-  assert.match(res.body.prompt, /读者来信问到了写作分工。/)
-  assert.match(res.body.prompt, /小团队别先上自动化/, 'prompt 要带当天简报上下文')
-  assert.equal(model.calls(), 1)
+  assert.deepEqual(Object.keys(res.body), ['topics'])
+  assert.equal(model.calls(), 0)
+  assert.deepEqual(await vaultFiles(beer), before)
+  assert.equal(await readFile(join(beer.vault, '内容库/选题简报/2026-11-01.md'), 'utf8'), oldBrief)
+  assert.equal((await beer.api('POST', '/topics/brief/regenerate')).status, 404)
+  assert.equal((await beer.api('GET', '/topics/discuss?angle=x')).status, 404)
+  assert.equal((await beer.api('POST', '/home/brief/regenerate')).status, 404)
 
-  const bad = await beer.api('GET', '/topics/discuss')
-  assert.equal(bad.status, 400)
-  assert.equal(bad.body.error.code, 'angle_missing')
+  // 搜索仍能搜到旧简报
+  const search = await beer.api('GET', '/search?q=' + encodeURIComponent('旧角度'))
+  assert.deepEqual(search.body.groups.flatMap(g => g.hits.map(hit => hit.path)), ['内容库/选题简报/2026-11-01.md'])
 })

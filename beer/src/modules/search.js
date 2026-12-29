@@ -194,6 +194,7 @@ function kindOf(path) {
     if (segments[1] === '文章') return 'article'
     if (segments[1] === '素材') return 'material'
     if (segments[1] === '选题简报') return 'brief'
+    if (segments[1] === '未知之境') return 'unknown'
     if (segments[1] === '规则') return 'rule'
   }
   return 'note'
@@ -265,7 +266,7 @@ function tabOf(tabs, path, kind) {
 }
 
 function affinity(tabId) {
-  return { recordings: 'transcript', materials: 'material', articles: 'article', topics: 'brief', rules: 'rule' }[tabId]
+  return { recordings: 'transcript', materials: 'material', articles: 'article', topics: 'brief', unknown: 'unknown', rules: 'rule' }[tabId]
 }
 
 function basename(path) {

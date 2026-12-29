@@ -74,7 +74,7 @@ const TRANSCRIPT = {
 }
 
 // 家里的平台清单（#64）：和 home 测试共用的那份
-const PLATFORMS = JSON.parse(await readFile(new URL('../../home/tests/fixtures/link_platforms.json', import.meta.url), 'utf8')).platforms
+const PLATFORMS = JSON.parse(await readFile(new URL('./fixtures/link_platforms.json', import.meta.url), 'utf8')).platforms
 
 function homeWithVideos(t, extra = {}) {
   return startFake(t, {
@@ -368,4 +368,57 @@ test('录音详情：视频记录也带 text_source_label，和列表一致；�
   assert.equal(video.body.prefer, 'platform', '家里给的其他字段原样保留')
   const audio = await beer.api('GET', '/recordings/rec-1')
   assert.equal(audio.body.text_source_label, undefined)
+})
+
+test('视频：编号、链接、BeeBox 来源或文字稿无法核实时不入库', async t => {
+  const transcript = { ...TRANSCRIPT }
+  const home = await readyHome(t, readyVideo(), transcript)
+  const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY } })
+  for (const [missing, change] of [
+    ['source', { id: 'other' }],
+    ['source', { source_url: BILI + '2' }],
+    ['source', { source: { type: 'url', url: BILI + '2' } }],
+    ['source', { source_verified: false }],
+    ['source', { source: { type: 'direct' } }],
+    ['transcript.md', { markdown: '  ' }],
+  ]) {
+    Object.assign(transcript, { source_verified: undefined }, TRANSCRIPT, change)
+    const res = await beer.api('POST', '/recordings/sync')
+    assert.equal(res.body.skipped[0]?.missing, missing, JSON.stringify(change))
+    assert.deepEqual(await listFiles(beer.vault), [])
+  }
+  assert.ok(!home.requests.some(r => r.method === 'POST'))
+})
+
+test('取回：同一编号对应的旧条目必须来源唯一、正文和字幕完整，不能覆盖或另存', async t => {
+  const home = await readyHome(t)
+  const index = `---\n录音编号: "vid-1"\n类型: 视频\n来源: ${BILI}\n---\n\n我自己的版本\n`
+  const original = { [ENTRY + '/index.md']: index, [ENTRY + '/transcript.md']: MARKDOWN, [ENTRY + '/transcript.srt']: SRT }
+  for (const [missing, files] of [
+    ['来源', { ...original, [ENTRY + '/index.md']: index.replace(BILI, BILI + '2') }],
+    ['录音编号', { ...original, [ENTRY + '/index.md']: index.replace('类型:', '录音编号: other\n类型:') }],
+    ['duplicate', { ...original, [ENTRY + '-2/index.md']: index }],
+    ['transcript.md', { ...original, [ENTRY + '/transcript.md']: '我修改过的文字稿' }],
+    ['transcript.srt', { [ENTRY + '/index.md']: index, [ENTRY + '/transcript.md']: MARKDOWN }],
+  ]) {
+    const beer = await startBeer(t, { vault: files, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
+    const res = await beer.api('POST', '/recordings/sync')
+    assert.equal(res.body.skipped[0]?.missing, missing)
+    assert.deepEqual(await listFiles(beer.vault), Object.keys(files).sort())
+    for (const [file, content] of Object.entries(files)) assert.equal(await readFile(join(beer.vault, file), 'utf8'), content)
+  }
+  assert.ok(!home.requests.some(r => r.method === 'POST'))
+})
+
+test('重新总结时同编号素材来源冲突，不覆盖本地正文', async t => {
+  const home = await startFake(t, {
+    'POST /recordings/vid-1/resummarize': () => readyVideo({ summary: '新摘要' }),
+  })
+  const original = '---\n类型: 视频\n来源: https://example.org/other\n录音编号: vid-1\n---\n原摘要'
+  const beer = await startBeer(t, {
+    vault: { [ENTRY + '/index.md']: original }, config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY },
+  })
+  const response = await beer.api('POST', '/recordings/vid-1/summarize', { type: '课程讲座' })
+  assert.equal(response.body.entryUpdated, null)
+  assert.equal(await readFile(join(beer.vault, ENTRY, 'index.md'), 'utf8'), original)
 })

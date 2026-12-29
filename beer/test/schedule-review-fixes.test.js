@@ -254,7 +254,10 @@ test('改日程云端 DELETE 500：旧提醒编号保留在文件里，不 POST 
 // ---- 4. 待确认卡片的提醒文案由服务端算 ----
 
 test('待确认卡片：默认提醒显示下一次提醒时刻，30m 带具体时刻，off 不显示', async t => {
-  const beer = await startBeer(t, { vault: {}, now: NOW })
+  const beer = await startBeer(t, {
+    vault: {}, now: NOW,
+    config: { reminderApiBase: 'https://mail.test' }, secrets: { 'reminder-api-key': 'mail' },
+  })
   const items = [
     { title: '默认提醒', due: '2026-11-18', time: '14:00' },
     { title: '提前提醒', due: '2026-11-18', time: '14:00', remind: '30m' },

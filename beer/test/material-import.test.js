@@ -42,7 +42,7 @@ test('URL 文章：抓正文写进素材条目，frontmatter 正确，说明文�
     '<footer>页脚不要</footer>',
     '</body></html>',
   ].join('\n'))
-  const beer = await startBeer(t, { vault: {}, now: NOW })
+  const beer = await startBeer(t, { config: { webCapture: true }, vault: {}, now: NOW })
 
   const res = await beer.api('POST', '/materials/import/url', { url: page.url + '/post', tags: ['AI 工具'] })
 
@@ -103,6 +103,7 @@ test('URL 视频（B 站、YouTube 以外的视频站）：只存页面标题和
     '</body></html>',
   ].join('\n'))
   const beer = await startBeer(t, {
+    config: { webCapture: true },
     vault: {},
     now: NOW,
     // 视频站的域名没法改，测试里把请求转给本地假网页。
@@ -133,7 +134,7 @@ test('URL 视频（B 站、YouTube 以外的视频站）：只存页面标题和
 
 test('URL 抓取失败：回 502 fetch_failed，库里一个文件都不写', async t => {
   const dead = await deadUrl(t)
-  const beer = await startBeer(t, { vault: {}, now: NOW })
+  const beer = await startBeer(t, { config: { webCapture: true }, vault: {}, now: NOW })
 
   const unreachable = await beer.api('POST', '/materials/import/url', { url: dead + '/post', tags: [] })
   assert.equal(unreachable.status, 502)
@@ -150,7 +151,7 @@ test('URL 抓取失败：回 502 fetch_failed，库里一个文件都不写', as
 
 test('URL 导入：标签不在标签表里回 400 tag_unknown，不抓页面也不写文件', async t => {
   const page = await htmlPage(t, '<html><body><article><p>正文</p></article></body></html>')
-  const beer = await startBeer(t, { vault: {}, now: NOW })
+  const beer = await startBeer(t, { config: { webCapture: true }, vault: {}, now: NOW })
 
   const res = await beer.api('POST', '/materials/import/url', {
     url: page.url + '/post',
@@ -380,7 +381,7 @@ test('说明文件：第一次导入时建出来，已有的 说明.md 和 标�
 test('导入后 GET /materials 能看到新条目，类型、标签、来源都对', async t => {
   const source = await makeTempDir(t, 'beer-source-', { '账单.pdf': 'PDF' })
   const page = await htmlPage(t, '<html><body><article><p>文章正文。</p></article></body></html>')
-  const beer = await startBeer(t, { vault: {}, now: NOW })
+  const beer = await startBeer(t, { config: { webCapture: true }, vault: {}, now: NOW })
 
   const article = await beer.api('POST', '/materials/import/url', { url: page.url + '/post', tags: ['写作'] })
   const pdf = await beer.api('POST', '/materials/import/file', {
@@ -417,7 +418,7 @@ test('AI 工具逻辑 saveMaterial：按字段选链接 / 图片 / PDF / 文字 
   const source = await makeTempDir(t, 'beer-source-', { '页面.png': 'PNG' })
   const page = await htmlPage(t, '<html><body><article><p>文章正文。</p></article></body></html>')
   const beer = await startBeer(t, { vault: {}, now: NOW })
-  const ctx = createBeerContext({ config: { root: beer.dataDir }, secrets: {}, now: NOW })
+  const ctx = createBeerContext({ config: { root: beer.dataDir, webCapture: true }, secrets: {}, now: NOW })
 
   const link = await saveMaterial(ctx, { title: '对话里的链接', url: page.url + '/post', tags: ['写作'] })
   assert.equal(link.type, '链接')
@@ -449,7 +450,7 @@ test('AI 工具逻辑 saveMaterial：按字段选链接 / 图片 / PDF / 文字 
 
 test('AI 工具定义：名字、参数、描述里要求先读说明并按标签表选标签；execute 返回路径和属性', async t => {
   const beer = await startBeer(t, { vault: {}, now: NOW })
-  const ctx = createBeerContext({ config: { root: beer.dataDir }, secrets: {}, now: NOW })
+  const ctx = createBeerContext({ config: { root: beer.dataDir, webCapture: true }, secrets: {}, now: NOW })
   let definition
   const defineTool = config => (definition = config)
 
@@ -472,7 +473,7 @@ test('AI 工具定义：名字、参数、描述里要求先读说明并按标�
 test('AI 工具逻辑 saveMaterial：连不上、标签不对、缺字段时抛出带中文原因的 Error', async t => {
   const dead = await deadUrl(t)
   const beer = await startBeer(t, { vault: {}, now: NOW })
-  const ctx = createBeerContext({ config: { root: beer.dataDir }, secrets: {}, now: NOW })
+  const ctx = createBeerContext({ config: { root: beer.dataDir, webCapture: true }, secrets: {}, now: NOW })
 
   await assert.rejects(
     () => saveMaterial(ctx, { title: '抓不到', url: dead + '/post', tags: [] }),

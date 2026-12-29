@@ -1,16 +1,15 @@
 // 首页：把各模块「今天要处理什么」汇总成一次请求，只做汇总，不复制业务逻辑。
 //   GET  /api/beer/home[?ensure=1]        → { date, tasks, recordings, week, rules }
-//        ensure=1 时今天还没有选题简报就先调 topics 生成（模拟每天第一次打开）；
-//        生成失败不让首页 500，tasks.brief 带 exists: false 和 error。
-//   POST /api/beer/home/brief/regenerate  → { path, content, angles }（首页不再调用，选题页用 /topics/brief/regenerate）
+//        ensure=1 时今天还没有「未知之境」就向家里提交一篇（模拟每天第一次打开，#92），不等它写完；
+//        出错不让首页 500，tasks.unknown 带 error。
 //
 // - tasks.publishPending 复用 articles.readArticles，只取状态「成稿」「已确认」，不读发布记录。
 //   每条带：statusTime（frontmatter 的 状态时间，旧文章退回 modifiedAt）、statusTimeSource、
 //   waitedDays（本机日历日差）、waitedLong（超过 2 天，面板标红）、words（正文字数）、
 //   platforms（各平台版本「已生成 / 未生成 / 待发」）和 action（confirm / publish）。
 // - tasks.writing 同样复用 readArticles，只取状态「选题」「草稿」——首页「正在写」用。
-// - tasks.brief 复用 topics.todayBrief / topics.ensureBrief：今天简报的路径、文件是否存在、
-//   第一个角度的标题和角度数；generatedToday 就是「今天的文件在」。
+// - tasks.unknown 复用 unknown.todayUnknown：今天的「未知之境」{ path, exists, title, status, error }；
+//   status 是 ready（文件在）/ running（在写）/ failed（没写成，error 是原因）/ none（还没开始）。
 //   首页先渲染 GET /home，再异步 GET /home?ensure=1：ensure 慢或失败都不挡首屏。
 // - tasks.editConflicts 读 library.readEditConflicts 的最近几条（保存冲突时留下的记录）。
 // - recordings 复用 recordings.recordingSummary；家里连不上时 online: false + error，不让整个首页 500。
@@ -26,7 +25,7 @@ import { listFolder, readEditConflicts } from './library.js'
 import { recordingSummary } from './recordings.js'
 import { ruleSummary } from './rules.js'
 import { scheduleSummary } from './schedule.js'
-import { BRIEFS_DIR, ensureBrief, regenerateBrief, todayBrief } from './topics.js'
+import { todayUnknown } from './unknown.js'
 import { PLATFORMS } from '../platform-versions.js'
 import { localDate } from '../dates.js'
 
@@ -50,20 +49,16 @@ export function writingProgress(status) {
 
 export function register(router, ctx) {
   router.get('/home', async req => home(ctx, { ensure: req.query.get('ensure') === '1' }))
-  router.post('/home/brief/regenerate', async () => {
-    const result = await regenerateBrief(ctx)
-    return { path: result.briefPath, content: result.content, angles: result.angles }
-  })
 }
 
 async function home(ctx, { ensure = false } = {}) {
   const now = ctx.now()
-  const [articles, brief, materials, editConflicts, recordings, rules, schedule] = await Promise.all([
+  const [articles, unknown, materials, editConflicts, recordings, rules, schedule] = await Promise.all([
     readArticles(ctx),
-    briefForHome(ctx, ensure),
+    unknownForHome(ctx, ensure),
     listMaterialEntries(ctx),
     readEditConflicts(ctx),
-    recordingSummary(ctx),
+    ctx.capabilities.home ? recordingSummary(ctx) : { enabled: false, processing: [], failedCount: 0 },
     ruleSummary(ctx),
     scheduleSummary(ctx),
   ])
@@ -76,14 +71,7 @@ async function home(ctx, { ensure = false } = {}) {
       writing: articles
         .filter(article => article.status === STATUS_TOPIC || article.status === STATUS_DRAFT)
         .map(({ path, title, status }) => ({ path, title, status, progress: writingProgress(status) })),
-      brief: {
-        path: brief.path,
-        exists: brief.exists,
-        generatedToday: brief.exists,
-        title: brief.angles?.[0]?.title ?? null,
-        angleCount: brief.angles?.length ?? 0,
-        ...(brief.error ? { error: brief.error } : {}),
-      },
+      unknown,
       editConflicts: editConflicts.slice(0, CONFLICTS_SHOWN),
     },
     recordings,
@@ -140,23 +128,27 @@ function localDayNumber(date) {
 }
 
 /**
- * 首页的简报部分：ensure=1 时当天没有就生成，已有文件不调模型。
- * 模型 / 密钥 / 读写失败都不让首页 500，返回空状态和原因让面板提示。
+ * 首页的「今天的未知之境」：ensure=1 时当天没有就开始写（不等写完）。
+ * 家里连不上、密钥读不出等都不让首页 500，返回 failed 和原因让面板提示。
  */
-async function briefForHome(ctx, ensure) {
-  if (!ensure) return todayBrief(ctx)
+async function unknownForHome(ctx, ensure) {
+  const date = localDate(ctx.now())
+  let state
   try {
-    return await ensureBrief(ctx)
+    state = await todayUnknown(ctx, { ensure })
   } catch (e) {
-    const date = localDate(ctx.now())
-    return {
-      date,
-      path: `${BRIEFS_DIR}/${date}.md`,
-      exists: false,
-      content: null,
-      angles: [],
-      error: e?.message ?? String(e),
-    }
+    return { path: `内容库/未知之境/${date}.md`, exists: false, title: null, status: 'failed', error: e?.message ?? String(e) }
+  }
+  const job = state.job && state.job.date === date ? state.job : null
+  const status = job?.status === 'running' ? 'running'
+    : state.exists ? 'ready'
+      : job?.status === 'failed' ? 'failed' : 'none'
+  return {
+    path: state.path,
+    exists: state.exists,
+    title: state.essay?.title ?? null,
+    status,
+    ...(status === 'failed' ? { error: job?.error ?? '没写成' } : {}),
   }
 }
 

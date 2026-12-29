@@ -1,49 +1,25 @@
-// 选题：每天生成选题简报（`内容库/选题简报/<日期>.md`），在简报里列出新素材和 AI 建议的角度；
-// 选中一个角度就建出一篇状态为「选题」的文章。
-//   GET  /api/beer/topics?ensure=1                → { date, briefPath, exists, content, angles, topics }
-//        ensure=1 时当天简报不存在就生成（模拟「每天第一次打开」）；已存在直接返回，不调模型。
-//   POST /api/beer/topics/brief/regenerate        → 同上（强制重新生成并覆盖当天文件）
+// 选题：状态为「选题」的文章列表、新建选题、把素材放进选题。
+//   GET  /api/beer/topics                         → { topics }
 //   POST /api/beer/topics/articles { title, why?, materials?, skipMissing? }
 //        → 201 { path, title, status, materials, skipped }
-//        skipMissing=true（从 AI 角度建）时对不上的素材跳过并在 skipped 里列出；否则任一条对不上就 400、不建。
+//        skipMissing=true 时对不上的素材跳过并在 skipped 里列出；否则任一条对不上就 400、不建。
 //        why 非空时写在正文标题下面一行引用「为什么值得写」。
 //   POST /api/beer/topics/materials { path, materials }        → { path, materials }
-//   GET  /api/beer/topics/discuss?angle=&why=     → { prompt }（只拼 prompt，不调模型）
 //
-// 简报的输入只有库里的素材（最近 30 天，最多 40 条）、笔记（最多 40 个 Markdown 文件的前 400 字）
-// 和手动摘录的读者反馈（素材 `类型: 读者反馈` 优先），不抓热点、不联网。
-// 模型只输出 JSON：{"angles":[{"title","why","materials"}]}，3–6 个角度。
-// 不是合法 JSON 时把原文写进简报正文并标「模型输出未解析」，angles 为空，不报 500。
-// 模型不可用时不写半成品：当天已有简报原样保留并回明确错误；没有文件就不建。
+// 每天的选题简报（#13）在 #92 停用，换成「未知之境」（unknown.js）；`内容库/选题简报/` 下的旧文件不动，
+// 搜索仍能搜到，在选题分页里不再显示。
 // 新建文章复用 articles.js 的 createArticle / readArticles；素材读写复用 materials.js 的 listMaterialEntries。
 import { HttpError, reply } from '../http/router.js'
-import { chatText } from '../llm.js'
-import { createNote, listFolder, parseFrontmatter, readNote, saveNote } from './library.js'
+import { parseFrontmatter, readNote, saveNote } from './library.js'
 import { articleIndexPath, createArticle, readArticles } from './articles.js'
 import { listMaterialEntries, MATERIALS_FOLDER } from './materials.js'
-import { localDate } from '../dates.js'
 
-export const BRIEFS_DIR = '内容库/选题简报'
 export const TOPIC_STATUS = '选题'
-export const FEEDBACK_TYPE = '读者反馈'
-
-const MATERIAL_DAYS = 30
-const MATERIAL_LIMIT = 40
-const NOTE_LIMIT = 40
-const NOTE_CHARS = 400
-const ANGLE_LIMIT = 6
-const NOTE_SCAN_LIMIT = 2000
-/**
- * 笔记扫描时整段跳过的文件夹：素材已有单独的输入，再当笔记读会重复；
- * .trash 是隐藏文件夹，listFolder 本来就不列。
- */
-const NOTE_EXCLUDED_DIRS = ['.trash', MATERIALS_FOLDER, '内容库/文章', BRIEFS_DIR]
 /** 素材文件夹里的说明 / 配置文件，不算素材条目。 */
 const RESERVED_MATERIALS = new Set(['标签表', '说明'])
 
 export function register(router, ctx) {
-  router.get('/topics', async req => getTopics(ctx, req.query.get('ensure') === '1'))
-  router.post('/topics/brief/regenerate', async () => regenerateBrief(ctx))
+  router.get('/topics', async () => getTopics(ctx))
   router.post('/topics/articles', async req => {
     const body = (await req.json()) ?? {}
     return reply(201, await createTopicArticle(ctx, body))
@@ -52,352 +28,16 @@ export function register(router, ctx) {
     const body = (await req.json()) ?? {}
     return addMaterialsToTopic(ctx, body.path, body.materials)
   })
-  router.get('/topics/discuss', async req => discuss(ctx, req.query.get('angle'), req.query.get('why')))
 }
 
-// ---- 选题简报 ----
+// ---- 选题列表 ----
 
-async function getTopics(ctx, ensure) {
-  const brief = ensure ? await ensureBrief(ctx) : await todayBrief(ctx)
-  return {
-    date: brief.date,
-    briefPath: brief.path,
-    exists: brief.exists,
-    content: brief.content,
-    angles: brief.angles,
-    topics: await readArticles(ctx, { status: TOPIC_STATUS }),
-  }
-}
-
-/** 首页复用：当天简报的路径、是否存在和正文（不生成、不调模型）。 */
-export async function todayBrief(ctx) {
-  const date = localDate(ctx.now())
-  const path = `${BRIEFS_DIR}/${date}.md`
-  const note = await readIfExists(ctx, path)
-  return {
-    date,
-    path,
-    exists: !!note,
-    content: note?.content ?? null,
-    angles: note ? parseAngles(note.content) : [],
-  }
-}
-
-/** 同一个 ctx 的 ensure 生成排成一队：面板同时发两次请求也只调一次模型。 */
-const briefLocks = new WeakMap()
-
-/**
- * 每天第一次打开时用：当天简报不存在才生成（调模型），已存在直接返回。
- * 模型 / 密钥失败时抛错，调用方（首页）决定怎么提示。
- */
-export async function ensureBrief(ctx) {
-  const brief = await todayBrief(ctx)
-  if (brief.exists) return brief
-  const previous = briefLocks.get(ctx) ?? Promise.resolve()
-  const run = previous.then(async () => {
-    const again = await todayBrief(ctx)
-    if (again.exists) return again
-    await generateBrief(ctx, again.date)
-    return todayBrief(ctx)
-  }, async () => {
-    const again = await todayBrief(ctx)
-    if (again.exists) return again
-    await generateBrief(ctx, again.date)
-    return todayBrief(ctx)
-  })
-  briefLocks.set(ctx, run.then(() => {}, () => {}))
-  return run
-}
-
-/** 重新生成当天简报并覆盖文件；首页的「重新生成」直接调用它。 */
-export async function regenerateBrief(ctx) {
-  const date = localDate(ctx.now())
-  const generated = await generateBrief(ctx, date)
-  return {
-    date,
-    briefPath: `${BRIEFS_DIR}/${date}.md`,
-    exists: true,
-    content: generated.content,
-    angles: generated.angles,
-    topics: await readArticles(ctx, { status: TOPIC_STATUS }),
-  }
-}
-
-/** 读简报输入、调模型、拼简报并写文件；模型失败时直接抛错，什么都不写。 */
-async function generateBrief(ctx, date) {
-  const input = await collectInput(ctx)
-  const modelText = await chatText(ctx, briefMessages(date, input), { temperature: 0.8 })
-  const angles = parseAnglesJson(modelText)
-  const content = briefMarkdown({
-    date,
-    generatedAt: ctx.now().toISOString(),
-    angles,
-    rawText: modelText,
-    input,
-  })
-  await writeBrief(ctx, `${BRIEFS_DIR}/${date}.md`, content)
-  return { content, angles }
-}
-
-async function writeBrief(ctx, path, content) {
-  const existing = await readIfExists(ctx, path)
-  if (!existing) {
-    try {
-      await createNote(ctx, path, content)
-      return
-    } catch (e) {
-      if (e.code !== 'file_exists') throw e
-    }
-  }
-  // 已有文件：带版本覆盖；生成期间被别处改过时重新读一次再写（重新生成本来就是要覆盖）。
-  const current = await readIfExists(ctx, path)
-  if (!current) {
-    await createNote(ctx, path, content)
-    return
-  }
-  const saved = await saveNote(ctx, path, content, current.version)
-  if (saved.conflict) {
-    const latest = await readIfExists(ctx, path)
-    if (!latest) {
-      await createNote(ctx, path, content)
-      return
-    }
-    const retry = await saveNote(ctx, path, content, latest.version)
-    if (retry.conflict) throw new HttpError(409, 'brief_conflict', '选题简报在你生成期间被别处改过，没有覆盖')
-  }
-}
-
-/** 简报输入：最近 30 天素材（读者反馈优先）+ 笔记前 400 字。 */
-async function collectInput(ctx) {
-  const entries = await listMaterialEntries(ctx)
-  const cutoff = ctx.now().getTime() - MATERIAL_DAYS * 24 * 60 * 60 * 1000
-  const recent = entries
-    .filter(entry => isRecent(entry, cutoff))
-    .sort((a, b) => feedbackRank(a) - feedbackRank(b)
-      || b.modifiedAt.localeCompare(a.modifiedAt)
-      || a.path.localeCompare(b.path))
-    .slice(0, MATERIAL_LIMIT)
-  return { materials: recent, notes: await collectNotes(ctx) }
-}
-
-function feedbackRank(entry) {
-  return entry.type === FEEDBACK_TYPE ? 0 : 1
-}
-
-/**
- * 「最近 30 天」优先看条目路径里的日期（素材条目按创建日期命名）；
- * 没有日期前缀的手动条目无法判断，按最近处理（后面仍按改动时间排序、最多 40 条）。
- */
-function isRecent(entry, cutoff) {
-  const m = /(?:^|\/)(\d{4}-\d{2}-\d{2})-/.exec(entry.path)
-  if (!m) return true
-  const ts = new Date(`${m[1]}T00:00:00`).getTime()
-  return Number.isFinite(ts) && ts >= cutoff
-}
-
-/** 扫库里除 .trash、文章、选题简报之外的 Markdown，取最近 40 个文件的前 400 字。 */
-async function collectNotes(ctx) {
-  const files = []
-  await walkNotes(ctx, '', files)
-  files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.path.localeCompare(b.path))
-  const notes = []
-  for (const file of files.slice(0, NOTE_LIMIT)) {
-    try {
-      const note = await readNote(ctx, file.path)
-      notes.push({ path: file.path, excerpt: note.content.replace(/\r\n?/g, '\n').trim().slice(0, NOTE_CHARS) })
-    } catch (e) {
-      if (e.code !== 'not_found') throw e // 扫描期间被删掉的文件跳过
-    }
-  }
-  return notes
-}
-
-async function walkNotes(ctx, dir, files) {
-  if (files.length >= NOTE_SCAN_LIMIT) return
-  const listing = await listFolder(ctx, dir)
-  if (!listing.exists) return
-  for (const entry of listing.entries) {
-    if (files.length >= NOTE_SCAN_LIMIT) return
-    if (entry.kind === 'folder') {
-      if (NOTE_EXCLUDED_DIRS.includes(entry.path)) continue
-      await walkNotes(ctx, entry.path, files)
-    } else if (/\.md$/i.test(entry.name)) {
-      files.push({ path: entry.path, modifiedAt: entry.modifiedAt })
-    }
-  }
-}
-
-function briefMessages(date, input) {
-  const feedback = input.materials.filter(entry => entry.type === FEEDBACK_TYPE)
-  const others = input.materials.filter(entry => entry.type !== FEEDBACK_TYPE)
-  const system = [
-    '你是中文内容编辑，负责从作者自己的素材和笔记里挑出值得写的角度。',
-    '只输出一个 JSON 对象，不要输出解释、前后缀或代码块，格式：',
-    '{"angles":[{"title":"角度标题","why":"为什么值得写","materials":["素材路径或标题"]}]}',
-    `angles 给 3 到 6 个；materials 只填下面给出的素材路径或标题，找不到对应素材就填空数组。`,
-    'materials 只能填「读者反馈」「其他素材」两节里的素材；「笔记」一节里的路径不是素材，不要填进 materials。',
-    '不要使用热点、新闻或任何联网信息，只依据下面给出的内容。',
-  ].join('\n')
-
-  const parts = [`日期：${date}`, '']
-  parts.push('## 读者反馈（优先）')
-  if (feedback.length) parts.push(...feedback.map(entry => materialBlock(entry)))
-  else parts.push('（最近 30 天没有读者反馈素材）')
-  parts.push('')
-  parts.push('## 其他素材')
-  if (others.length) parts.push(...others.map(entry => materialBlock(entry)))
-  else parts.push('（最近 30 天没有其他素材）')
-  parts.push('')
-  parts.push('## 笔记（每个只给前 400 字；只作参考，不能填进 materials）')
-  if (input.notes.length) {
-    for (const note of input.notes) parts.push(`- 路径：${note.path}`, `  摘录：${note.excerpt}`)
-  } else {
-    parts.push('（库里还没有笔记）')
-  }
-  parts.push('', '请从上面这些内容里挑 3 到 6 个可以写成文章的角度，按 JSON 格式回复。')
-
-  return [
-    { role: 'system', content: system },
-    { role: 'user', content: parts.join('\n') },
-  ]
-}
-
-function materialBlock(entry) {
-  const meta = [
-    entry.type ? `类型：${entry.type}` : '',
-    entry.tags?.length ? `标签：${entry.tags.join('、')}` : '',
-    `路径：${targetOf(entry.path)}`,
-  ].filter(Boolean).join('；')
-  return `- 标题：${entry.title}\n  ${meta}${entry.summary ? `\n  摘要：${entry.summary}` : ''}`
-}
-
-/** 拼简报正文：角度列表 + 素材清单，在 Obsidian 里直接可读。 */
-function briefMarkdown({ date, generatedAt, angles, rawText, input }) {
-  const lines = [
-    '---',
-    `日期: ${date}`,
-    `类型: 选题简报`,
-    '状态: 已生成',
-    `生成时间: ${generatedAt}`,
-    '---',
-    '',
-    `# ${date} 选题简报`,
-    '',
-  ]
-
-  if (angles.length) {
-    lines.push('## 角度', '')
-    angles.forEach((angle, index) => {
-      lines.push(`### ${index + 1}. ${angle.title}`)
-      lines.push(`**为什么值得写：** ${angle.why || '（模型没有给出理由）'}`)
-      lines.push(`**素材：** ${angle.materials.length ? angle.materials.join('、') : '（没有指定素材）'}`)
-      lines.push('')
-    })
-  } else {
-    // 模型没按约定回 JSON：原文照录，别丢内容，也别让接口报 500。
-    lines.push('## 模型输出未解析', '', '模型没有按约定的 JSON 格式回复，下面是原文：', '')
-    for (const line of String(rawText ?? '').replace(/\r\n?/g, '\n').split('\n')) lines.push(`    ${line}`)
-    lines.push('')
-  }
-
-  lines.push('## 素材清单', '')
-  if (input.materials.length) {
-    for (const entry of input.materials) {
-      const meta = [entry.type, entry.tags?.length ? entry.tags.join('、') : ''].filter(Boolean).join(' · ')
-      lines.push(`- [[${targetOf(entry.path)}]] · ${entry.title}${meta ? ` · ${meta}` : ''}${entry.summary ? ` — ${entry.summary}` : ''}`)
-    }
-  } else {
-    lines.push('- （最近 30 天没有素材）')
-  }
-  if (input.notes.length) {
-    lines.push('', '## 参考笔记', '')
-    for (const note of input.notes) lines.push(`- [[${note.path.replace(/\.md$/i, '')}]]`)
-  }
-  lines.push('')
-  return lines.join('\n')
-}
-
-/** 从简报正文里读回角度（读不懂就返回空数组，不报错）。 */
-export function parseAngles(content) {
-  const lines = String(content ?? '').replace(/\r\n?/g, '\n').split('\n')
-  const start = lines.findIndex(line => /^##\s+角度\s*$/.test(line))
-  if (start < 0) return []
-  const angles = []
-  let current = null
-  const flush = () => {
-    if (current && current.title) angles.push(current)
-    current = null
-  }
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i]
-    if (/^##\s+/.test(line)) break
-    const heading = /^###\s+(.+?)\s*$/.exec(line)
-    if (heading) {
-      flush()
-      current = { title: heading[1].replace(/^\d+[.、]\s*/, '').trim(), why: '', materials: [] }
-      continue
-    }
-    if (!current) continue
-    const why = /^\*\*为什么值得写：\*\*\s*(.*)$/.exec(line)
-    if (why) { current.why = why[1].trim(); continue }
-    const materials = /^\*\*素材：\*\*\s*(.*)$/.exec(line)
-    if (materials) current.materials = parseMaterialRefs(materials[1])
-  }
-  flush()
-  return angles
-}
-
-function parseMaterialRefs(text) {
-  const wiki = [...String(text).matchAll(/\[\[([^\]|#]+)(?:\|[^\]]*)?\]\]/g)].map(m => m[1].trim())
-  if (wiki.length) return uniqueTargets(wiki)
-  if (/没有指定素材/.test(text)) return []
-  return uniqueTargets(String(text).split(/[、,，]/).map(item => item.trim()))
-}
-
-/** 解析模型回复里的角度 JSON；不是合法 JSON、没有 angles、每条都不合格时返回空数组。 */
-export function parseAnglesJson(text) {
-  const raw = String(text ?? '').trim()
-  const unfenced = /^```[^\n]*\n([\s\S]*?)\n```$/.exec(raw)
-  const value = tryJson(unfenced ? unfenced[1].trim() : raw)
-    ?? tryJson(extractObject(unfenced ? unfenced[1].trim() : raw))
-  if (!value || !Array.isArray(value.angles)) return []
-  const angles = []
-  for (const item of value.angles) {
-    if (!item || typeof item !== 'object') continue
-    const title = oneLine(item.title).slice(0, 100)
-    if (!title) continue
-    angles.push({
-      title,
-      why: oneLine(item.why).slice(0, 500),
-      materials: stringList(item.materials).slice(0, 10),
-    })
-    if (angles.length >= ANGLE_LIMIT) break
-  }
-  return angles
-}
-
-function tryJson(text) {
-  try { return JSON.parse(text) } catch { return null }
-}
-
-function extractObject(text) {
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-  return start >= 0 && end > start ? text.slice(start, end + 1) : ''
+async function getTopics(ctx) {
+  return { topics: await readArticles(ctx, { status: TOPIC_STATUS }) }
 }
 
 function oneLine(value) {
   return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
-}
-
-function stringList(value) {
-  if (!Array.isArray(value)) return []
-  const out = []
-  for (const item of value) {
-    const text = oneLine(item)
-    if (text && !out.includes(text)) out.push(text)
-  }
-  return out
 }
 
 // ---- 建选题与放素材 ----
@@ -592,38 +232,4 @@ function uniqueTargets(targets) {
 function addTarget(out, target) {
   const value = targetOf(target)
   if (value && !out.includes(value)) out.push(value)
-}
-
-// ---- 和 AI 讨论角度 ----
-
-async function discuss(ctx, rawAngle, rawWhy) {
-  const angle = typeof rawAngle === 'string' ? rawAngle.trim() : ''
-  if (!angle) throw new HttpError(400, 'angle_missing', '要讨论的角度不能为空')
-  const why = typeof rawWhy === 'string' ? rawWhy.trim() : ''
-  const date = localDate(ctx.now())
-  const note = await readIfExists(ctx, `${BRIEFS_DIR}/${date}.md`)
-
-  const lines = [
-    '你是我的写作搭档。我们来讨论一个选题角度，帮我看清它值不值得写、怎么写。',
-    '',
-    `角度：${angle}`,
-  ]
-  if (why) lines.push(`为什么值得写：${why}`)
-  lines.push('', '今天的选题简报：', note ? note.content : '（今天还没有生成选题简报）')
-  lines.push(
-    '',
-    '请围绕这个角度给出：1）它真正想说的是什么；2）适合的读者和平台；3）可以从哪些素材切入；4）可能的反对意见或风险；5）先写哪一段。不要替我写正文。',
-  )
-  return { prompt: lines.join('\n') }
-}
-
-// ---- 小工具 ----
-
-async function readIfExists(ctx, path) {
-  try {
-    return await readNote(ctx, path)
-  } catch (e) {
-    if (e.code === 'not_found') return null
-    throw e
-  }
 }

@@ -17,14 +17,14 @@ export const CALL_TIMEOUT_MS = 15_000
 
 /** 用钥匙串里的 home-api-key 调家里；连不上 / 超时一律变成「家里暂时连不上」。 */
 export async function homeFetch(ctx, method, path, { body, headers = {}, timeout = CALL_TIMEOUT_MS, duplex } = {}) {
-  const key = await homeKey(ctx)
   const url = ctx.config.homeApiBase.replace(/\/+$/, '') + path
+  const key = await homeKey(ctx)
   try {
     return await ctx.fetch(url, {
       method,
       headers: { ...headers, authorization: `Bearer ${key}` },
       body,
-      signal: AbortSignal.timeout(timeout),
+      redirect: 'error', signal: ctx.services.signal('home', timeout),
       ...(duplex ? { duplex } : {}),
     })
   } catch {
@@ -39,10 +39,11 @@ export async function homeFetch(ctx, method, path, { body, headers = {}, timeout
  * 密钥、超时、连不上时的错误和 homeFetch 一致。
  */
 export async function homeUpload(ctx, method, path, { body, headers = {}, timeout = CALL_TIMEOUT_MS } = {}) {
+  const base = ctx.config.homeApiBase
   const key = await homeKey(ctx)
-  const url = new URL(ctx.config.homeApiBase.replace(/\/+$/, '') + path)
+  const url = new URL(base + path)
   const transport = url.protocol === 'https:' ? https : http
-  const signal = AbortSignal.timeout(timeout)
+  const signal = ctx.services.signal('home', timeout)
   let req
   try {
     req = transport.request(url, {

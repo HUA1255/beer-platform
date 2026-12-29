@@ -1,26 +1,22 @@
-// 设置弹层：查看当前配置项和钥匙串里各密钥是否已存，填写密钥。
-//   GET /api/beer/settings → { config: {...}, secrets: { [name]: 'present' | 'missing' | 'error' } }
-//   PUT /api/beer/settings/secrets/:name { value } → { name, status: 'present' }
-// 只报状态，永远不返回密钥本身。配置项（服务地址等）在宿主 profile 的 cordis.patch.yml 里，这里只读。
-// 其他模块每次请求都现读钥匙串，保存后立即生效；只有 Rin 令牌缓存在内存里，改账号密码时清掉。
+// 本机连接设置。只返回地址、启停和凭据状态。
 import { HttpError } from '../http/router.js'
 import { PUBLIC_CONFIG_KEYS } from '../config.js'
 import { SECRET_NAMES } from '../secrets.js'
 import { RIN_SECRET_NAMES, forgetRinSession } from './publish.js'
 
 export function register(router, ctx) {
+  router.get('/capabilities', async () => ctx.capabilities)
+  router.put('/settings/services/:name', async req => {
+    await ctx.services.configure(req.params.name, await req.json() ?? {})
+    if (req.params.name === 'rin') forgetRinSession(ctx)
+    return { capabilities: ctx.capabilities }
+  })
+
   router.get('/settings', async () => {
     const config = {}
     for (const key of PUBLIC_CONFIG_KEYS) config[key] = ctx.config[key]
-    const secrets = {}
-    await Promise.all(SECRET_NAMES.map(async name => {
-      try {
-        secrets[name] = (await ctx.secrets.get(name)) ? 'present' : 'missing'
-      } catch {
-        secrets[name] = 'error'
-      }
-    }))
-    return { config, secrets: Object.fromEntries(SECRET_NAMES.map(n => [n, secrets[n]])) }
+    const pairs = await Promise.all(SECRET_NAMES.map(async key => [key, await ctx.services.status(key)]))
+    return { config, capabilities: ctx.capabilities, enabled: ctx.services.enabled, secrets: Object.fromEntries(pairs) }
   })
 
   router.put('/settings/secrets/:name', async req => {
@@ -28,13 +24,7 @@ export function register(router, ctx) {
     if (!SECRET_NAMES.includes(name)) throw new HttpError(404, 'secret_unknown', `没有这个密钥：${name}`)
     const body = (await req.json()) ?? {}
     const value = validSecret(body.value)
-    try {
-      if (typeof ctx.secrets.set !== 'function') throw new Error('不支持写入')
-      await ctx.secrets.set(name, value)
-    } catch {
-      // 不带原始错误信息，免得泄露内容
-      throw new HttpError(500, 'keychain_write_failed', `写入钥匙串失败（${name}），请稍后重试，或用终端命令写入`)
-    }
+    await ctx.secrets.set(name, value, body.base)
     if (RIN_SECRET_NAMES.includes(name)) forgetRinSession(ctx)
     return { name, status: 'present' }
   })

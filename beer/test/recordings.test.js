@@ -418,8 +418,6 @@ test('取回：把 ready 的录音写成素材条目（开头属性、文字稿�
     'GET /recordings?status=ready',
     'GET /recordings/rec-1/transcript',
     'POST /recordings/rec-1/stored',
-    // 家里交回的链接（#64）：再看一眼失败的记录
-    'GET /recordings?status=failed',
   ])
   assert.ok(home.requests.every(r => r.headers.authorization === `Bearer ${HOME_KEY}`))
 })
@@ -464,7 +462,7 @@ test('取回：重复 sync 不重复写、不覆盖已有条目，只补一次�
   assert.equal(home.requests.filter(r => r.method === 'POST' && r.path === '/recordings/rec-1/stored').length, 2)
 })
 
-test('取回：已经写过的条目（录音编号 对得上）不重写，即使条目结构被改过', async t => {
+test('取回：只剩录音编号的旧条目不重写，也不确认入库', async t => {
   const home = await startReadyHome(t, [readyView()], {
     'rec-1': { id: 'rec-1', filename: '周会.m4a', markdown: MARKDOWN, srt: SRT, summary: null },
   })
@@ -478,7 +476,8 @@ test('取回：已经写过的条目（录音编号 对得上）不重写，即�
   const res = await beer.api('POST', '/recordings/sync')
 
   assert.equal(res.status, 200)
-  assert.deepEqual(res.body.skipped, [{ id: 'rec-1', filename: '周会.m4a', path: ENTRY }])
+  assert.deepEqual(res.body.skipped, [{ id: 'rec-1', filename: '周会.m4a', path: ENTRY, reason: 'incomplete', missing: '来源' }])
+  assert.ok(!home.requests.some(r => r.method === 'POST'))
   assert.equal(await readFile(join(beer.vault, ENTRY, 'index.md'), 'utf8'), '---\n录音编号: rec-1\n---\n\n我自己的版本\n')
   assert.deepEqual(await listFiles(beer.vault), [`${ENTRY}/index.md`])
 })
@@ -562,34 +561,15 @@ test('取回：家里连不上时返回 home_unreachable，库里什么都不写
   assert.deepEqual(await listFiles(beer.vault), [])
 })
 
-test('取回：打开列表时带 sync=1 会先取回一次，30 秒内不重复', async t => {
+test('取回：旧面板读取列表即使带 sync=1 也不启动同步，手动取回才写入', async t => {
   const home = await startReadyHome(t, [readyView()], {
     'rec-1': { id: 'rec-1', filename: '周会.m4a', markdown: MARKDOWN, srt: SRT, summary: null },
   })
-  let clock = new Date(2026, 10, 5, 12, 0, 0)
-  const beer = await startBeer(t, {
-    config: { homeApiBase: home.url },
-    secrets: { 'home-api-key': HOME_KEY },
-    now: () => clock,
-  })
-  const readyCalls = () => home.requests.filter(r => r.path === '/recordings?status=ready').length
-
+  const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
   await beer.api('GET', '/recordings?sync=1')
-  assert.equal(readyCalls(), 1)
-  assert.deepEqual(await listFiles(beer.vault), [
-    `${ENTRY}/index.md`,
-    `${ENTRY}/transcript.md`,
-    `${ENTRY}/transcript.srt`,
-  ])
-
-  clock = new Date(2026, 10, 5, 12, 0, 10)
-  await beer.api('GET', '/recordings?sync=1')
-  assert.equal(readyCalls(), 1, '30 秒内不应重复取回')
-
-  clock = new Date(2026, 10, 5, 12, 0, 41)
-  await beer.api('GET', '/recordings?sync=1')
-  assert.equal(readyCalls(), 2, '超过 30 秒后再取回一次')
-  assert.deepEqual((await beer.api('POST', '/recordings/sync')).body.imported, [])
+  assert.deepEqual(home.requests.map(r => r.path), ['/recordings'])
+  assert.deepEqual(await listFiles(beer.vault), [])
+  assert.equal((await beer.api('POST', '/recordings/sync')).body.imported[0].path, ENTRY)
 })
 
 test('钥匙串里没有家里的访问密钥时不向家里发请求，明确提示', async t => {
@@ -700,4 +680,26 @@ test('删除：家里连不上时返回「家里暂时连不上」', async t => 
   assert.equal(res.status, 502)
   assert.equal(res.body.error.code, 'home_unreachable')
   assert.match(res.body.error.message, /家里暂时连不上/)
+})
+
+test('取回：Home 的确认未指向同一条已入库的录音，重启后复用文件补确认', async t => {
+  const view = readyView()
+  let receipt = view
+  const home = await startFake(t, {
+    'GET /recordings': () => ({ recordings: [view] }),
+    'GET /recordings/rec-1/transcript': () => ({ ...view, markdown: MARKDOWN, srt: SRT }),
+    'POST /recordings/rec-1/stored': () => receipt,
+  })
+  const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': HOME_KEY }, now: NOW })
+  const unconfirmed = await beer.api('POST', '/recordings/sync')
+  assert.equal(unconfirmed.status, 502)
+  assert.equal(unconfirmed.body.error.code, 'stored_unconfirmed')
+  const second = await beer.restart()
+  receipt = { id: 'unrelated', status: 'stored' }
+  assert.equal((await second.api('POST', '/recordings/sync')).status, 502)
+  receipt = { id: view.id, status: 'stored' }
+  const retry = await second.api('POST', '/recordings/sync')
+  assert.deepEqual(retry.body.imported, [])
+  assert.equal(retry.body.skipped[0].path, ENTRY)
+  assert.deepEqual((await listFiles(second.vault)).filter(f => f.endsWith('/index.md')), [ENTRY + '/index.md'])
 })

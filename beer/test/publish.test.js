@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { startBeer, startFake, deadUrl, listFiles } from './helpers/beer.js'
 import { findRemoteImages, isPrivateAddress, ownImageHosts } from '../src/modules/remote-images.js'
+import { feedIdOf, lastRinTarget, parseRinRecords } from '../src/modules/publish.js'
 
 const ARTICLES = '内容库/文章'
 const ARTICLE = ARTICLES + '/2026-11-06-发布测试'
@@ -82,8 +83,9 @@ function fakeJwt(expiresAt, id = 'x') {
  * /api/storage 按 multipart 里的 key 回一个 url。
  * login / feed / storage 可以换成自定义处理函数，用来模拟 401、429、500、坏回包。
  */
-async function startFakeRin(t, { login, feed, storage } = {}) {
+async function startFakeRin(t, { login, feed, storage, routes = {} } = {}) {
   return startFake(t, {
+    ...routes,
     'POST /api/auth/login': login ?? (() => ({ success: true, token: 'rin-token' })),
     'POST /api/feed': feed ?? (() => ({ insertedId: 'feed-123' })),
     'POST /api/storage': storage ?? ((_req, raw) => {
@@ -815,4 +817,339 @@ test('外链图片的纯函数：自己图床按 rinApiBase 的上级域名推�
     assert.equal(isPrivateAddress(ip), true, ip)
   }
   for (const ip of ['93.184.216.34', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(isPrivateAddress(ip), false, ip)
+})
+
+// ---- 更新已发布的文章（#89） ----
+
+const PUBLISHED_MAIN = MAIN.replace('状态: 成稿', '状态: 已发布')
+const EDITED_MAIN = PUBLISHED_MAIN.replace('第一段正文。', '第一段正文，发布后改过。')
+const PUBLISHED_RECORD = '- 2026-11-01 10:00 Rin 博客 18\n- 2026-11-02 09:00 知乎 https://zhuanlan.zhihu.com/p/1\n'
+
+/** 假 Rin 的更新接口：成功时和真 Rin 一样回纯文本 Updated。 */
+const updatedText = () => ({ raw: Buffer.from('Updated'), contentType: 'text/plain' })
+const updateRequests = rin => rin.requests.filter(r => r.method === 'POST' && r.path.startsWith('/api/feed/'))
+
+const publishedBeer = (t, rin, { main = EDITED_MAIN, record = PUBLISHED_RECORD, vault = {} } = {}) => newBeer(t, rin, {
+  vault: { [INDEX]: main, ...IMAGES, ...(record === null ? {} : { [RECORD]: record }), ...vault },
+})
+
+/** 假 Rin 上的一篇文章：GET /api/feed/<id> 回创建时间（默认是 PUBLISHED_RECORD 里第一次发布后 20 秒）。 */
+const feedOnBlog = (id, createdAt = new Date(2026, 10, 1, 10, 0, 20)) => ({
+  [`GET /api/feed/${id}`]: () => ({ id, title: '博客上的标题', createdAt: createdAt.toISOString() }),
+})
+/** 博客上还在、能更新的 18 号。 */
+const LIVE_18 = { ...feedOnBlog(18), 'POST /api/feed/18': updatedText }
+
+test('更新到博客：用最新主稿覆盖博客上同一篇，带 listed，不新建文章，主稿不动，追加「Rin 博客更新」记录', async t => {
+  const fake = await startFakeRin(t, { routes: LIVE_18 })
+  const beer = await publishedBeer(t, fake)
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.status, '已发布')
+  assert.equal(res.body.feedId, '18')
+  assert.equal(res.body.republished, false)
+  assert.equal(feedRequests(fake).length, 0, '更新不能新建文章')
+  const [update] = updateRequests(fake)
+  assert.equal(update.path, '/api/feed/18')
+  assert.equal(update.headers.authorization, 'Bearer rin-token')
+  assert.equal(update.body.title, '发布测试')
+  assert.equal(update.body.summary, '一句话摘要')
+  assert.equal(update.body.listed, true)
+  assert.equal(update.body.draft, false)
+  assert.ok(!('tags' in update.body), '不传 tags，保留博客上原来的标签')
+  assert.ok(update.body.content.includes('第一段正文，发布后改过。'))
+  assert.ok(update.body.content.includes('![封面](https://rin.test/r2/封面.png)'))
+  assert.ok(update.body.content.includes('https://rin.test/r2/副图.png'))
+  assert.equal(storageRequests(fake).length, 2)
+  // 主稿逐字不变，状态仍是已发布
+  assert.equal(await readFile(join(beer.vault, INDEX), 'utf8'), EDITED_MAIN)
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'), PUBLISHED_RECORD + '- 2026-11-06 18:30 Rin 博客更新 18\n')
+})
+
+test('更新到博客：记录里是 /feed/<编号> 链接时取编号，按最后一条 Rin 记录为准，新记录写回链接', async t => {
+  const fake = await startFakeRin(t, { routes: LIVE_18 })
+  const record = '- 2026-10-31 10:00 Rin 博客 5\n- 2026-11-01 10:00 Rin 博客 https://blog.test/feed/18\n- 2026-11-03 10:00 Rin 博客更新 https://blog.test/feed/18\n'
+  const beer = await publishedBeer(t, fake, { record })
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.deepEqual(updateRequests(fake).map(r => r.path), ['/api/feed/18'])
+  assert.equal(res.body.link, 'https://blog.test/feed/18')
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'),
+    record + '- 2026-11-06 18:30 Rin 博客更新 https://blog.test/feed/18\n')
+})
+
+test('更新到博客：博客上那篇已被删（Rin 回 404）时重新发布一篇，图片不重复上传，记录写新编号', async t => {
+  // 没有 /api/feed/18 这条路由：假服务回 404，和 Rin 找不到文章时一样。
+  const rin = await startFakeRin(t, { feed: () => ({ insertedId: 'feed-new' }) })
+  const beer = await publishedBeer(t, rin)
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.republished, true)
+  assert.equal(res.body.republishReason, 'deleted')
+  assert.equal(res.body.previousFeedId, '18')
+  assert.equal(res.body.feedId, 'feed-new')
+  assert.equal(updateRequests(rin).length, 0, '已经确认不在了，不再发更新请求')
+  assert.equal(feedRequests(rin).length, 1)
+  const created = feedRequests(rin)[0].body
+  assert.equal(created.listed, true)
+  assert.deepEqual(created.tags, [], '重新发布和首次发布一样带 tags')
+  assert.ok(created.content.includes('第一段正文，发布后改过。'))
+  assert.equal(storageRequests(rin).length, 2, '图片只上传一次')
+  assert.equal(await readFile(join(beer.vault, INDEX), 'utf8'), EDITED_MAIN)
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'), PUBLISHED_RECORD + '- 2026-11-06 18:30 Rin 博客 feed-new\n')
+})
+
+test('更新到博客：编号已被后来发的别的文章复用时不覆盖它，按重新发布处理', async t => {
+  // 真实情况：测试文章 14:41 发成 26 号后在博客上删掉，15:52 发的下一篇又拿到了 26 号。
+  const rin = await startFakeRin(t, {
+    feed: () => ({ insertedId: 27 }),
+    routes: { ...feedOnBlog(18, new Date(2026, 10, 1, 11, 12, 0)), 'POST /api/feed/18': updatedText },
+  })
+  const beer = await publishedBeer(t, rin)
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.republishReason, 'reused')
+  assert.equal(res.body.feedId, '27')
+  assert.equal(updateRequests(rin).length, 0, '不能覆盖占了这个编号的别的文章')
+  assert.equal(feedRequests(rin).length, 1)
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'), PUBLISHED_RECORD + '- 2026-11-06 18:30 Rin 博客 27\n')
+})
+
+test('更新到博客：删掉重发又拿回同一个编号、或标题没变时，仍是这篇，照常覆盖更新', async t => {
+  // 记录里 18 号发过两次：以最后一次（11:30）为准，博客上的创建时间 11:30:20 不算复用。
+  const twice = await startFakeRin(t, { routes: { ...feedOnBlog(18, new Date(2026, 10, 1, 11, 30, 20)), 'POST /api/feed/18': updatedText } })
+  const record = '- 2026-11-01 10:00 Rin 博客 18\n- 2026-11-01 11:30 Rin 博客 18\n- 2026-11-02 08:00 Rin 博客更新 18\n'
+  const beer = await publishedBeer(t, twice, { record })
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.republished, false)
+  assert.deepEqual(updateRequests(twice).map(r => r.path), ['/api/feed/18'])
+
+  // 标题和这篇一样：哪怕记录时间对不上（比如手写记录记错了日子）也是这篇。
+  const sameTitle = await startFakeRin(t, {
+    routes: {
+      'GET /api/feed/18': () => ({ id: 18, title: '发布测试', createdAt: new Date(2026, 10, 5).toISOString() }),
+      'POST /api/feed/18': updatedText,
+    },
+  })
+  const beer2 = await publishedBeer(t, sameTitle)
+  const res2 = await beer2.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(res2.body.republished, false)
+  assert.equal(feedRequests(sameTitle).length, 0)
+})
+
+test('更新到博客：手写的只有日期的记录也能解析，同一天创建的算还是这篇', async t => {
+  const rin = await startFakeRin(t, { routes: { ...feedOnBlog(18, new Date(2026, 10, 1, 21, 0, 0)), 'POST /api/feed/18': updatedText } })
+  const beer = await publishedBeer(t, rin, { record: '- 2026-11-01 Rin 博客 18\n' })
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(res.body.republished, false)
+  assert.deepEqual(updateRequests(rin).map(r => r.path), ['/api/feed/18'])
+  assert.equal(feedRequests(rin).length, 0)
+})
+
+test('更新到博客：没有 Rin 记录、不是已发布都不调 Rin；Rin 报错、缺图时博客和记录都不变', async t => {
+  const rin = await startFakeRin(t)
+  const noRecord = await publishedBeer(t, rin, { record: '- 2026-11-02 09:00 知乎 https://zhuanlan.zhihu.com/p/1\n' })
+  const unknown = await noRecord.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(unknown.status, 409)
+  assert.equal(unknown.body.error.code, 'rin_feed_unknown')
+  const noFile = await publishedBeer(t, rin, { record: null })
+  assert.equal((await noFile.api('POST', '/publish/update', { path: INDEX })).body.error.code, 'rin_feed_unknown')
+  const final = await publishedBeer(t, rin, { main: MAIN })
+  const notPublished = await final.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(notPublished.status, 409)
+  assert.equal(notPublished.body.error.code, 'status_invalid')
+  assert.equal(rin.requests.length, 0, '这几种情况一个请求都不发')
+
+  for (const routes of [
+    { ...feedOnBlog(18), 'POST /api/feed/18': () => ({ status: 500, body: {} }) }, // 更新时 500
+    { 'GET /api/feed/18': () => ({ status: 500, body: {} }) }, // 核对时 500
+  ]) {
+    const broken = await startFakeRin(t, { routes })
+    const failing = await publishedBeer(t, broken)
+    const upstream = await failing.api('POST', '/publish/update', { path: INDEX })
+    assert.equal(upstream.status, 502)
+    assert.equal(upstream.body.error.code, 'rin_upstream_error')
+    assert.equal(feedRequests(broken).length, 0, '500 不当成被删，不重新发布')
+    assert.equal(await readFile(join(failing.vault, RECORD), 'utf8'), PUBLISHED_RECORD)
+    assert.equal(await readFile(join(failing.vault, INDEX), 'utf8'), EDITED_MAIN)
+  }
+
+  const missing = await publishedBeer(t, rin, { main: EDITED_MAIN.replace('第一段正文', '![[不存在.png]] 第一段正文') })
+  const noImage = await missing.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(noImage.status, 422)
+  assert.equal(noImage.body.error.code, 'image_missing')
+  assert.equal(storageRequests(rin).length, 0)
+  assert.equal(updateRequests(rin).length, 0)
+  assert.equal(await readFile(join(missing.vault, RECORD), 'utf8'), PUBLISHED_RECORD)
+})
+
+test('更新到博客的纯函数：从发布记录取最后一条 Rin 记录，链接里取 /feed/<数字>', () => {
+  assert.equal(lastRinTarget(''), null)
+  assert.equal(lastRinTarget('- 2026-11-01 10:00 知乎 https://z/p/1\n'), null)
+  assert.equal(lastRinTarget('- 2026-11-01 10:00 Rin 博客 5\r\n- 2026-11-02 10:00 Rin 博客更新 7\r\n- 2026-11-03 10:00 知乎 x\n'), '7')
+  // 手写记录在链接前写了说明（有没有空格都行），取行尾的链接
+  assert.equal(lastRinTarget('- 2026-09-13 Rin 博客 https://b/feed/5\n- 2026-11-11 15:19 Rin 博客 更新（改写）https://b/feed/6\n'), 'https://b/feed/6')
+  assert.equal(lastRinTarget('- 2026-09-13 Rin 博客 https://b/feed/5\n- 2026-11-11 15:19 Rin 博客 更新（按 四类问题 改写）https://b/feed/6\n'), 'https://b/feed/6')
+  assert.deepEqual(parseRinRecords('- 2026-11-27 Rin 博客 25\n- 2026-11-27 15:52 Rin 博客 26\n'), [
+    { at: new Date(2026, 10, 27), dateOnly: true, update: false, target: '25' },
+    { at: new Date(2026, 10, 27, 15, 52), dateOnly: false, update: false, target: '26' },
+  ])
+  assert.equal(parseRinRecords('- 2026-11-27 16:00 Rin 博客更新 26\n')[0].update, true)
+  assert.equal(feedIdOf('18'), '18')
+  assert.equal(feedIdOf('feed-123'), 'feed-123')
+  assert.equal(feedIdOf('https://blog.test/feed/18'), '18')
+  assert.equal(feedIdOf('https://blog.test/feed/18/'), '18')
+  assert.equal(feedIdOf('https://blog.test/feed/my-alias'), null)
+  assert.equal(feedIdOf('https://blog.test/about'), null)
+})
+
+test('确认发布：代码块和行内代码里的 ![[图片]] 是讲语法，不找、不传、不报缺图，原样保留', async t => {
+  // 真实案例：「Beer 测试修复报告」正文里写着 `![[图片.png]]`，更新时被当成缺图拦下。
+  const rin = await startFakeRin(t)
+  const main = `---
+标题: 讲语法
+状态: 成稿
+---
+
+# 讲语法
+
+预览认 \`![[图片.png]]\`、\`![[images/封面.png|300]]\`。
+
+\`\`\`
+![[也不存在.png]]
+![[images/封面.png|300]]
+\`\`\`
+
+真的嵌图：![[images/封面.png|300]]
+`
+  const beer = await startBeer(t, {
+    vault: { [INDEX]: main, [ARTICLE + '/images/封面.png']: 'PNG-封面' },
+    config: { rinApiBase: rin.url },
+    secrets: RIN_CREDENTIALS,
+    now: fixedNow,
+  })
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(storageRequests(rin).length, 1)
+  assert.equal(feedRequests(rin)[0].body.content, [
+    '# 讲语法',
+    '',
+    '预览认 `![[图片.png]]`、`![[images/封面.png|300]]`。',
+    '',
+    '```',
+    '![[也不存在.png]]',
+    '![[images/封面.png|300]]',
+    '```',
+    '',
+    '真的嵌图：![](https://rin.test/r2/封面.png)',
+    '',
+  ].join('\n'))
+})
+
+// ---- 只传用到的图、复用博客上已有的图、断线重试（#102） ----
+
+const sha1 = text => createHash('sha1').update(Buffer.from(text)).digest('hex')
+/** 假路由：收到请求后直接掐断连接，不回任何东西（模拟弱网下的 ECONNRESET / other side closed）。 */
+const hangUp = req => {
+  req.socket.destroy()
+  return new Promise(() => {})
+}
+
+test('只上传正文引用的图片：images/ 里没被引用的图不传', async t => {
+  const rin = await startFakeRin(t)
+  const beer = await newBeer(t, rin, {
+    vault: { [INDEX]: MAIN, ...IMAGES, [ARTICLE + '/images/没用上.png']: 'PNG-没用上', [ARTICLE + '/images/代码里.png']: 'PNG-代码' },
+  })
+  // 代码里提到的路径不算引用
+  await writeFile(join(beer.vault, INDEX), MAIN + '\n`images/代码里.png`\n')
+
+  const res = await beer.api('POST', '/publish/confirm', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  const raws = storageRequests(rin).map(r => r.raw.toString('utf8'))
+  assert.equal(raws.length, 2)
+  assert.ok(!raws.some(r => r.includes('没用上') || r.includes('代码里')))
+  assert.deepEqual(res.body.images.map(i => i.name).sort(), ['副图.png', '封面.png'].sort())
+})
+
+test('更新到博客：博客上这篇里已有同样内容的图（按 SHA-1 认）就直接用原地址，不再上传', async t => {
+  const coverUrl = `https://img.test/images/${sha1('PNG-封面')}.png`
+  const rin = await startFakeRin(t, {
+    routes: {
+      'GET /api/feed/18': () => ({ id: 18, title: '发布测试', createdAt: new Date(2026, 10, 1, 10, 0, 20).toISOString(), content: `旧正文\n\n![封面](${coverUrl})\n` }),
+      'POST /api/feed/18': updatedText,
+    },
+  })
+  const beer = await publishedBeer(t, rin)
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  const raws = storageRequests(rin).map(r => r.raw.toString('utf8'))
+  assert.equal(raws.length, 1, '只传博客上还没有的副图')
+  assert.ok(raws[0].includes('PNG-副图'))
+  const [update] = updateRequests(rin)
+  assert.ok(update.body.content.includes(`![封面](${coverUrl})`))
+  assert.ok(update.body.content.includes('https://rin.test/r2/副图.png'))
+  // 读博客原文排在所有上传之前
+  const order = rin.requests.map(r => r.method + ' ' + r.path)
+  assert.ok(order.indexOf('GET /api/feed/18') < order.indexOf('POST /api/storage'))
+})
+
+test('更新到博客：上传图片中途断线一次会自动重发，这次更新照样成功', async t => {
+  let calls = 0
+  const rin = await startFakeRin(t, {
+    routes: LIVE_18,
+    storage: (req, raw) => {
+      calls++
+      if (calls === 1) return hangUp(req)
+      const key = /name="key"\r?\n\r?\n([^\r\n]*)/.exec(raw)?.[1]
+      return { url: `https://rin.test/r2/${key}` }
+    },
+  })
+  const beer = await publishedBeer(t, rin)
+
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(storageRequests(rin).length, 3, '两张图，其中一次断线重发')
+  assert.equal(updateRequests(rin).length, 1)
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'), PUBLISHED_RECORD + '- 2026-11-06 18:30 Rin 博客更新 18\n')
+})
+
+test('网络一直断：报错写明是哪张图、什么原因，几次后放弃；新建文章断线不重发，不会出现两篇', async t => {
+  const brokenStorage = await startFakeRin(t, { routes: LIVE_18, storage: hangUp })
+  const beer = await publishedBeer(t, brokenStorage)
+  const res = await beer.api('POST', '/publish/update', { path: INDEX })
+  assert.equal(res.status, 502)
+  assert.equal(res.body.error.code, 'rin_unreachable')
+  assert.match(res.body.error.message, /连不上 Rin 博客/)
+  assert.match(res.body.error.message, /上传图片「(封面|副图)\.png」/)
+  assert.match(res.body.error.message, /断开/)
+  assert.equal(storageRequests(brokenStorage).length, 3, '同一张图试 3 次就停')
+  assert.equal(updateRequests(brokenStorage).length, 0)
+  assert.equal(await readFile(join(beer.vault, RECORD), 'utf8'), PUBLISHED_RECORD)
+
+  const brokenFeed = await startFakeRin(t, { feed: hangUp })
+  const fresh = await newBeer(t, brokenFeed)
+  const created = await fresh.api('POST', '/publish/confirm', { path: INDEX })
+  assert.equal(created.status, 502)
+  assert.equal(created.body.error.code, 'rin_unreachable')
+  assert.match(created.body.error.message, /新建文章/)
+  assert.equal(feedRequests(brokenFeed).length, 1, '新建文章不能重发')
+  assert.ok(!(await vaultFiles(fresh)).includes(RECORD))
 })

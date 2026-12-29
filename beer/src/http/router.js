@@ -22,7 +22,7 @@ export function reply(status, body) {
 
 const MAX_JSON_BYTES = 1024 * 1024
 
-export function createRouter(prefix) {
+export function createRouter(prefix, dispatch = (_request, action) => action()) {
   const routes = []
 
   function add(method, pattern, handler) {
@@ -69,7 +69,7 @@ export function createRouter(prefix) {
         res,
         json: () => readJson(req),
       }
-      const result = await found.route.handler(request)
+      const result = await dispatch(request, () => found.route.handler(request))
       if (res.headersSent || res.writableEnded) return
       if (result && result[REPLY]) return sendJson(res, result.status, result.body)
       return sendJson(res, 200, result ?? {})

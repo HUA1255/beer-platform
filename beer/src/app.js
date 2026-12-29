@@ -3,6 +3,8 @@
 import { createRouter } from './http/router.js'
 import { createStateStore } from './state.js'
 import { Config } from './config.js'
+import { createServices } from './services.js'
+import { inPanelVault } from './modules/vault.js'
 import { modules } from './modules/index.js'
 
 export const API_PREFIX = '/api/beer'
@@ -19,14 +21,18 @@ export const API_PREFIX = '/api/beer'
  */
 export function createBeerContext(deps) {
   const config = Config(deps?.config ?? {}) // 补默认值，不合法时直接抛错
-  if (!deps.secrets) throw new Error('Beer 缺少钥匙串（secrets）')
+  const state = createStateStore(config.root)
+  const services = createServices(config, deps.secrets, state)
   return {
     config,
-    secrets: deps.secrets,
+    services,
+    get capabilities() { return services.capabilities },
+    onCapabilitiesChanged: services.onCapabilitiesChanged,
+    secrets: services.secrets,
     now: deps.now ?? (() => new Date()),
     fetch: deps.fetch ?? globalThis.fetch,
     lookup: deps.lookup,
-    state: createStateStore(config.root),
+    state,
   }
 }
 
@@ -40,7 +46,7 @@ export function createBeerContext(deps) {
  */
 export function createBeerHandler(deps) {
   const context = deps.context ?? createBeerContext(deps)
-  const router = createRouter(API_PREFIX)
+  const router = createRouter(API_PREFIX, (req, action) => inPanelVault(context, req, action))
   for (const register of modules) register(router, context)
   return router.handle
 }
