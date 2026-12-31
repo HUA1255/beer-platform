@@ -1,6 +1,6 @@
 {
   "name": "beer-workbench",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Beer 工作台，在 DeepSeek Harness 中管理日程、录音、素材与文章，本地文件夹即可开始",
   "type": "module",
   "license": "MIT",
@@ -23,8 +23,7 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "engines": {
-    "node": ">=22",
-    "dsh": "0.4.0-rc.2"
+    "node": ">=22"
   },
   "dsh": {
     "bundle": {
@@ -52,8 +51,8 @@
     "demo": "node demo/server.js"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "0.4.0-rc.2",
-    "@deepseek-ai/schemastery": "3.21.0"
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/schemastery": "*"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.11.1",

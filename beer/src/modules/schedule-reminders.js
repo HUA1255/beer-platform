@@ -121,30 +121,6 @@ export function reminderLabel(item, now) {
   return minutes ? `提前 ${humanRemindOffset(minutes)}` : null
 }
 
-/**
- * 待确认卡片（#55）用：服务端把「这次识别结果将来会建什么提醒」算成一句人话，
- * 客户端不再硬编码「提前 30 分钟 / 当天 9:00」。
- * - default：下一次默认提醒（前一天 21:30 / 开始前 1 小时）的时刻，如「21:30 邮件提醒」；
- * - 30m / 60m：`提前 30 分钟（13:30）`；
- * - off / 没有时刻 / 时间已过：null（不显示提醒一行）。
- */
-export function pendingReminderLabel(item, now) {
-  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
-    throw new TypeError('pendingReminderLabel 需要传入 now（用 ctx.now()）')
-  }
-  if (!item?.time) return null
-  const pref = effectiveRemind(item)
-  if (!pref || pref === 'off') return null
-  if (pref === 'default') {
-    const next = reminderPlan(item, now)[0]
-    return next ? `${clock(next.at)} 邮件提醒` : null
-  }
-  const minutes = offsetMinutes(pref)
-  const start = eventStart(item)
-  if (minutes == null || minutes <= 0 || !start) return null
-  return `提前 ${humanRemindOffset(minutes)}（${clock(new Date(start.getTime() - minutes * 60000))}）`
-}
-
 /** 有提醒偏好、却少了云端编号（没建成 / 只建成一部分）时返回给面板的错误。 */
 export function reminderError(item, now) {
   const pref = item?.remind

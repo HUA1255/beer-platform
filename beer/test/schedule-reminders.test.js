@@ -68,14 +68,10 @@ const INTERVIEW = {
 test('建日程：有时刻的事项默认建两封提醒，编号写回 %%beer%% 并带 ref', async t => {
   const { beer, cloud, store } = await setup(t)
 
-  const preview = await createScheduleItems(beer.context, { items: [INTERVIEW] })
-  assert.equal(cloud.requests.length, 0, '复述阶段不能调云端')
-  assert.match(preview.text, /邮件提醒/)
-  assert.match(preview.text, /前一天 21:30/)
-
   const done = await createScheduleItems(beer.context, {
-    items: [INTERVIEW], confirmToken: preview.confirmToken,
+    items: [INTERVIEW],
   })
+  assert.match(done.text, /前一天 21:30/)
   assert.equal(done.reminderError, null)
   assert.equal(store.length, 2)
   assert.deepEqual(cloud.requests.map(r => [r.method, r.body.due_at, r.body.ref, r.body.source]), [
@@ -92,8 +88,7 @@ test('建日程：有时刻的事项默认建两封提醒，编号写回 %%beer%
 test('提醒正文带地点：会议号 / 地址不能只留在日程注释里', async t => {
   const { beer, store } = await setup(t)
   const item = { ...INTERVIEW, endTime: '15:00', location: '腾讯会议 888-111-222' }
-  const preview = await createScheduleItems(beer.context, { items: [item] })
-  const done = await createScheduleItems(beer.context, { items: [item], confirmToken: preview.confirmToken })
+  const done = await createScheduleItems(beer.context, { items: [item] })
   assert.equal(done.reminderError, null)
   assert.equal(store.length, 2)
   for (const r of store) {
@@ -103,16 +98,14 @@ test('提醒正文带地点：会议号 / 地址不能只留在日程注释里',
   // 改时间重建的提醒同样带地点（地点来自文件里的 loc=）。
   const changes = { time: '10:00', endTime: '11:00' }
   const id = done.created[0].id
-  const p2 = await updateScheduleItem(beer.context, { id, changes })
-  await updateScheduleItem(beer.context, { id, changes, confirmToken: p2.confirmToken })
+  await updateScheduleItem(beer.context, { id, changes })
   const rebuilt = store.slice(2)
   assert.equal(rebuilt.length, 2)
   for (const r of rebuilt) assert.match(r.body, /\n地点：腾讯会议 888-111-222$/)
 
   // 只改地点：提醒也重建，正文换成新地点。
   const loc = { location: '腾讯会议 999-000-111' }
-  const p3 = await updateScheduleItem(beer.context, { id, changes: loc })
-  await updateScheduleItem(beer.context, { id, changes: loc, confirmToken: p3.confirmToken })
+  await updateScheduleItem(beer.context, { id, changes: loc })
   const relocated = store.slice(4)
   assert.equal(relocated.length, 2)
   for (const r of relocated) assert.match(r.body, /\n地点：腾讯会议 999-000-111$/)
@@ -126,10 +119,9 @@ test('提醒偏好：提前 30 分钟只建一封，off 不建；编号照样写
     { title: '不提醒', due: '2026-11-18', time: '14:00', remind: 'off' },
   ]
 
-  const preview = await createScheduleItems(beer.context, { items })
-  assert.match(preview.text, /提前 30 分钟/)
-  assert.match(preview.text, /不提醒/)
-  const done = await createScheduleItems(beer.context, { items, confirmToken: preview.confirmToken })
+  const done = await createScheduleItems(beer.context, { items })
+  assert.match(done.text, /提前 30 分钟/)
+  assert.match(done.text, /不提醒/)
   assert.equal(done.reminderError, null)
 
   assert.equal(store.length, 3, '默认两封 + 提前 30 分钟一封 + off 零封')
@@ -159,11 +151,8 @@ test('改时间：先删旧提醒再建新提醒，编号更新（云端没有�
   })
 
   const changes = { time: '10:00', endTime: '11:00' }
-  const preview = await updateScheduleItem(beer.context, { id: 'a1', changes })
-  assert.equal(cloud.requests.length, 0, '复述阶段不能调云端')
-
   const done = await updateScheduleItem(beer.context, {
-    id: 'a1', changes, confirmToken: preview.confirmToken,
+    id: 'a1', changes,
   })
   assert.equal(done.reminderError, null)
   assert.deepEqual(cloud.requests.map(r => r.method), ['DELETE', 'DELETE', 'POST', 'POST'])
@@ -225,9 +214,8 @@ test('云端连不上：日程照常保存，明确提示提醒没建成，不�
     now: NOW,
   })
 
-  const preview = await createScheduleItems(beer.context, { items: [INTERVIEW] })
   const done = await createScheduleItems(beer.context, {
-    items: [INTERVIEW], confirmToken: preview.confirmToken,
+    items: [INTERVIEW],
   })
 
   assert.equal(done.created.length, 1, '日程不能回滚')
@@ -263,9 +251,8 @@ test('改日程连不上云端：日程先保存，旧提醒编号保留在文�
   })
 
   const changes = { time: '10:00', endTime: '11:00' }
-  const preview = await updateScheduleItem(beer.context, { id: 'a1', changes })
   const done = await updateScheduleItem(beer.context, {
-    id: 'a1', changes, confirmToken: preview.confirmToken,
+    id: 'a1', changes,
   })
 
   assert.match(done.reminderError, /提醒没改成/)
@@ -296,9 +283,8 @@ test('改日程：旧提醒已经发过（409）时照常继续建新提醒', as
   })
 
   const changes = { time: '10:00', endTime: '11:00' }
-  const preview = await updateScheduleItem(beer.context, { id: 'a1', changes })
   const done = await updateScheduleItem(beer.context, {
-    id: 'a1', changes, confirmToken: preview.confirmToken,
+    id: 'a1', changes,
   })
 
   assert.equal(done.reminderError, null, '409 是已经做完，不算失败')
@@ -324,8 +310,7 @@ test('未知 %%beer%% 字段原样保留，提醒编号更新不丢字段', asyn
   })
 
   const changes = { title: '某公司终面' }
-  const preview = await updateScheduleItem(beer.context, { id: 'a1', changes })
-  await updateScheduleItem(beer.context, { id: 'a1', changes, confirmToken: preview.confirmToken })
+  await updateScheduleItem(beer.context, { id: 'a1', changes })
 
   const content = await readFile(join(beer.vault, SCHEDULE), 'utf8')
   assert.match(content, /foo="bar baz"/)
@@ -400,8 +385,7 @@ test('写回提醒编号时按行合并，不覆盖 Obsidian 同时加的条目'
   })
   vaultPath = beer.vault
 
-  const preview = await createScheduleItems(beer.context, { items: [INTERVIEW] })
-  await createScheduleItems(beer.context, { items: [INTERVIEW], confirmToken: preview.confirmToken })
+  await createScheduleItems(beer.context, { items: [INTERVIEW] })
 
   const content = await readFile(join(beer.vault, SCHEDULE), 'utf8')
   assert.match(content, /某公司终面[^\n]*remind=default reminder=r1,r2/)

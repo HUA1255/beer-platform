@@ -17,6 +17,7 @@ import { readFile, writeFile, rename, link, mkdtemp, lstat, rm, stat, realpath, 
 import { createHash, randomBytes } from 'node:crypto'
 import { join, dirname, basename, isAbsolute, sep, extname } from 'node:path'
 import { HttpError, reply } from '../http/router.js'
+import { withDirectoryLock } from '../directory-lock.js'
 import { resolveVault } from './vault.js'
 
 // 路径一律用 / 分隔；Windows 上反斜杠也是分隔符，按同一规则校验，免得 `..\..` 绕过段级检查。
@@ -92,6 +93,16 @@ export async function findAsset(ctx, target, from) {
   const baseDir = typeof from === 'string' && from ? from.split('/').slice(0, -1) : []
   const candidates = []
   const relative = joinSegments(baseDir, raw)
+  // 托管原图的编号在每篇文章里都从 1 开始。缺失时不能用另一篇的同名图替代。
+  if (relative && baseDir.length && /^image-\d{4}\.(?:jpg|png|gif|webp)$/.test(raw)) {
+    const file = await locate(ctx, relative)
+    const info = await lstat(file).catch(e => { if (e.code !== 'ENOENT') throw e })
+    if (info?.isFile()) return file
+    const parent = await locate(ctx, baseDir.join('/'))
+    if ((await readdir(parent)).some(name => /^\.beer-[a-f0-9]{64}\.json$/.test(name))) {
+      throw new HttpError(404, 'not_found', '本条素材缺少原图')
+    }
+  }
   if (relative) candidates.push(relative)
   else if (baseDir.length) throw new HttpError(400, 'path_invalid', '图片路径跑到库外了')
   const fromRoot = joinSegments([], raw)
@@ -269,22 +280,24 @@ export async function createNote(ctx, path, content) {
 }
 
 // 录音和链接素材先在同一父目录写齐，发布时一次改名。
-export async function publishEntry(ctx, folder, name, files) {
+export async function publishEntry(ctx, folder, name, files, { prepareStage, beforePublish } = {}) {
   const parent = await locate(ctx, folder)
   await mkdir(parent, { recursive: true })
   const stage = await mkdtemp(join(parent, '.import-'))
-  const base = safeEntryName(name)
   try {
     for (const [file, content] of Object.entries(files)) {
       if (!isPlainFileName(file)) throw new Error('素材文件名不合法')
-      await writeFile(join(stage, file), content, { flag: 'wx' })
+      await writeFile(join(stage, file), content, { flag: 'wx', flush: !!beforePublish })
     }
+    // 有的标题要读完内容才知道，由 prepareStage 返回。
+    const base = safeEntryName(await prepareStage?.(stage) ?? name)
     for (let i = 1; ; i++) {
       const target = i === 1 ? base : base + '-' + i
       const path = join(parent, target)
       try { await lstat(path); continue } catch (e) { if (e.code !== 'ENOENT') throw e }
       try {
-        ctx.checkActive()
+        if (beforePublish) await beforePublish()
+        else ctx.checkActive()
         await rename(stage, path)
         return { path: folder + '/' + target }
       } catch (e) {
@@ -607,4 +620,11 @@ async function snapshot(file) {
 /** 内容版本标记（读取接口的 `version` 字段格式）：sha256-<十六进制>。 */
 export function versionOf(bytes) {
   return 'sha256-' + createHash('sha256').update(bytes).digest('hex')
+}
+
+// 同一资料库只有一个领取方。
+export async function withImportWriter(ctx, folder, action, busy) {
+  const root = await locate(ctx, folder)
+  await mkdir(root, { recursive: true })
+  return withDirectoryLock(join(root, '.beer-import-lock'), action, busy, { shared: true })
 }

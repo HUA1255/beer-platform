@@ -6,9 +6,8 @@ import { Config } from './config.js'
 import { registerTools } from './tools.js'
 import { registerSkills } from './skills.js'
 import { startScheduleAutomation } from './schedule-automation.js'
-import { startRecordingAutomation } from './recording-automation.js'
+import { startManagedReceiving } from './modules/managed-tasks.js'
 
-export { registerRecordingTools } from './recording-tools.js'
 
 export const name = 'beer'
 export const inject = ['webServer', 'connection']
@@ -34,5 +33,5 @@ export function apply(ctx, config) {
   ctx.inject(['tools', 'workingDirectory', 'sandboxPolicy'], scope => registerTools(scope, context))
   ctx.inject(['skills'], registerSkills)
   ctx.effect(() => startScheduleAutomation(context))
-  ctx.effect(() => startRecordingAutomation(context))
+  ctx.effect(() => startManagedReceiving(context).stop)
 }

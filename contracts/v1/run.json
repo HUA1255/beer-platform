@@ -1,0 +1,292 @@
+{
+  "plan": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/plans",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"kind":"audio.file","bytes":8},
+        "options": {"subtitles":true},
+        "delivery_target": "work-inbox"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "plan_id": "plan-77",
+        "offer_revision": "offer-17",
+        "expires_in_seconds": 300,
+        "outputs": ["transcript.md","summary.md","original.wav","subtitles.srt"],
+        "disclosures": [{"material":"audio","destination":"家庭语音服务"},{"material":"transcript","destination":"外部文本模型 A"}],
+        "delivery_target": "work-inbox",
+        "retention_days": 7
+      }
+    }
+  },
+  "upload": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/files",
+      "body": {"plan_id":"plan-77","request_id":"upload-01","bytes_utf8":"original"}
+    },
+    "response": {"status":201,"body":{"file_id":"file-18"}}
+  },
+  "submit": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/runs",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"file_id":"file-18"},
+        "options": {"subtitles":true},
+        "delivery_target": "work-inbox",
+        "plan_id": "plan-77",
+        "request_id": "req-9001"
+      }
+    },
+    "response": {
+      "status": 202,
+      "body": {"run_id":"run-83","status":"queued","status_url":"/v1/runs/run-83","poll_after_seconds":3}
+    }
+  },
+  "replay": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/runs",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"file_id":"file-18"},
+        "options": {"subtitles":true},
+        "delivery_target": "work-inbox",
+        "plan_id": "plan-77",
+        "request_id": "req-9001"
+      }
+    },
+    "response": {
+      "status": 202,
+      "body": {"run_id":"run-83","status":"queued","status_url":"/v1/runs/run-83","poll_after_seconds":3}
+    }
+  },
+  "conflict": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/runs",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"file_id":"file-18"},
+        "options": {"subtitles":false},
+        "delivery_target": "work-inbox",
+        "plan_id": "plan-77",
+        "request_id": "req-9001"
+      }
+    },
+    "response": {"status":409,"body":{"code":"REQUEST_CONFLICT","retryable":false}}
+  },
+  "lookup": {
+    "request": {"as":"beer","method":"GET","path":"/v1/runs?request_id=req-9001"},
+    "response": {
+      "status": 200,
+      "body": {
+        "runs": [{"run_id":"run-83","status":"queued","status_url":"/v1/runs/run-83","poll_after_seconds":3}]
+      }
+    }
+  },
+  "foreignLookup": {
+    "request": {"as":"other","method":"GET","path":"/v1/runs?request_id=req-9001"},
+    "response": {"status":200,"body":{"runs":[]}}
+  },
+  "progress": {
+    "request": {"as":"beer","method":"GET","path":"/v1/runs/run-83"},
+    "response": {"status":200,"body":{"run_id":"run-83","status":"succeeded"}}
+  },
+  "foreignRun": {
+    "request": {"as":"other","method":"GET","path":"/v1/runs/run-83"},
+    "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+  },
+  "foreignResult": {
+    "request": {"as":"other","method":"GET","path":"/v1/runs/run-83/result"},
+    "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+  },
+  "foreignDownload": {
+    "request": {"as":"other","method":"GET","path":"/v1/artifacts/a1/content"},
+    "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+  },
+  "busy": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/runs",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"file_id":"file-18"},
+        "options": {"subtitles":true},
+        "delivery_target": "work-inbox",
+        "plan_id": "plan-77",
+        "request_id": "req-busy"
+      }
+    },
+    "response": {"status":503,"body":{"code":"BUSY","retryable":true,"accepted":false}}
+  },
+  "expired": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/runs",
+      "body": {
+        "operation": "meeting.minutes",
+        "major": 1,
+        "offer_revision": "offer-17",
+        "input": {"file_id":"file-18"},
+        "options": {"subtitles":true},
+        "delivery_target": "work-inbox",
+        "plan_id": "plan-77",
+        "request_id": "req-expired"
+      }
+    },
+    "response": {"status":409,"body":{"code":"PLAN_EXPIRED","retryable":false,"accepted":false}}
+  },
+  "result": {
+    "request": {"as":"beer","method":"GET","path":"/v1/runs/run-83/result"},
+    "response": {
+      "status": 200,
+      "body": {
+        "run_id": "run-83",
+        "manifest_version": 1,
+        "delivery_id": "delivery-19",
+        "target": "work-inbox",
+        "source": {"kind":"audio.file","file_id":"file-18"},
+        "expires_at": "2030-01-08T00:00:00Z",
+        "artifacts": [
+          {
+            "id": "a1",
+            "role": "transcript.md",
+            "media_type": "text/markdown",
+            "bytes": 10,
+            "sha256": "54e6289e14c7b0e7ad9acc2dfc4c1e3d027d0eef7f5c4c3fe7c292761d0e06a6"
+          },
+          {
+            "id": "a2",
+            "role": "summary.md",
+            "media_type": "text/markdown",
+            "bytes": 7,
+            "sha256": "761b7ad8ad439b2855fcbb611331c646ef0870b0631247bba3f3025cb6df5a53"
+          },
+          {
+            "id": "a3",
+            "role": "original.wav",
+            "media_type": "audio/wav",
+            "bytes": 8,
+            "sha256": "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5"
+          }
+        ],
+        "missing": ["subtitles.srt"]
+      }
+    }
+  },
+  "transcript": {
+    "request": {"as":"beer","method":"GET","path":"/v1/artifacts/a1/content"},
+    "response": {"status":200,"bytes_utf8":"transcript"}
+  },
+  "summary": {
+    "request": {"as":"beer","method":"GET","path":"/v1/artifacts/a2/content"},
+    "response": {"status":200,"bytes_utf8":"summary"}
+  },
+  "original": {
+    "request": {"as":"beer","method":"GET","path":"/v1/artifacts/a3/content"},
+    "response": {"status":200,"bytes_utf8":"original"}
+  },
+  "ack": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/deliveries/delivery-19/ack",
+      "body": {"delivery_id":"delivery-19","target":"work-inbox","manifest_version":1}
+    },
+    "response": {
+      "status": 200,
+      "body": {"delivery_id":"delivery-19","target":"work-inbox","manifest_version":1,"receipt_id":"receipt-03"}
+    }
+  },
+  "deliveries": {
+    "request": {"as":"beer","method":"GET","path":"/v1/deliveries"},
+    "response": {
+      "status": 200,
+      "body": {
+        "deliveries": [
+          {
+            "delivery_id": "delivery-19",
+            "target": "work-inbox",
+            "manifest_version": 1,
+            "run_id": "run-83",
+            "status": "pending"
+          },
+          {
+            "delivery_id": "delivery-20",
+            "target": "archive",
+            "manifest_version": 1,
+            "run_id": "run-83",
+            "status": "pending"
+          }
+        ]
+      }
+    }
+  },
+  "archiveAck": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/deliveries/delivery-20/ack",
+      "body": {"delivery_id":"delivery-20","target":"archive","manifest_version":1}
+    },
+    "response": {
+      "status": 200,
+      "body": {"delivery_id":"delivery-20","target":"archive","manifest_version":1,"receipt_id":"receipt-04"}
+    }
+  },
+  "legacy": {
+    "request": {"as":"beer","method":"POST","path":"/recordings/run-83/stored","body":{}},
+    "response": {"status":404,"body":{"detail":"没有这条录音","error_code":"NOT_FOUND"}}
+  },
+  "stale": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/deliveries/delivery-19/ack",
+      "body": {"delivery_id":"delivery-19","target":"work-inbox","manifest_version":2}
+    },
+    "response": {"status":409,"body":{"code":"DELIVERY_MISMATCH","retryable":false}}
+  },
+  "swapped": {
+    "request": {
+      "as": "beer",
+      "method": "POST",
+      "path": "/v1/deliveries/delivery-19/ack",
+      "body": {"delivery_id":"delivery-20","target":"archive","manifest_version":1}
+    },
+    "response": {"status":409,"body":{"code":"DELIVERY_MISMATCH","retryable":false}}
+  },
+  "foreignAck": {
+    "request": {
+      "as": "other",
+      "method": "POST",
+      "path": "/v1/deliveries/delivery-19/ack",
+      "body": {"delivery_id":"delivery-19","target":"work-inbox","manifest_version":1}
+    },
+    "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+  }
+}

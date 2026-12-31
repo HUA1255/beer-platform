@@ -3,16 +3,14 @@
 ;(() => {
   // 各页上次读到的内容，只放内存。切页时先显示它，再到后台更新；换资料库就清空。
   // - 本机写入完成后，写入前读到的内容一律丢掉，写入期间发出的读取也会重读，不会把旧内容显示回来。
-  // - 同一个地址同时只有一个请求，后来的等同一个结果，家里慢的时候轮询不会越积越多。
+  // - 同一个地址同时只有一个请求，后来的等同一个结果，避免轮询堆积。
   function createPageStore() {
     const LIMIT = 60
     const data = new Map()
     const pending = new Map()
-    const writes = { local: 0, home: 0 }
+    let writes = 0
     let scope
     let generation = 0
-    // 录音列表来自家里，本地写入不影响它，免得一次保存就重下整份列表。
-    const groupOf = path => (/^\/(home\/)?recordings\b/.test(path) ? 'home' : 'local')
 
     function clear() {
       generation++
@@ -28,17 +26,16 @@
         clear()
       },
       peek: key => data.get(key),
-      /** read 发请求；key 是存放的位置（带 ensure=1 的请求和普通请求存在一起）。 */
+      /** read 发请求；key 是存放的位置。 */
       get(path, read, key = path) {
         if (pending.has(path)) return pending.get(path)
         const born = generation
-        const group = groupOf(key)
         const run = async () => {
           for (;;) {
-            const before = writes[group]
+            const before = writes
             const value = await read()
             if (born !== generation) return value
-            if (before !== writes[group]) continue
+            if (before !== writes) continue
             data.delete(key)
             data.set(key, value)
             if (data.size > LIMIT) data.delete(data.keys().next().value)
@@ -51,20 +48,231 @@
       },
       /** 一次写入完成（成功或失败都算，失败时可能已经写了一部分）。返回要重读的整页地址。 */
       wrote(path) {
-        if (/^\/(panel|vault)\b/.test(path)) return []
-        const home = /^\/(recordings|settings|materials\/import\/url)\b/.test(path)
+        if (path.startsWith('/settings/managed/') || /^\/(panel|vault)\b/.test(path)) return []
         const schedule = path.startsWith('/schedule')
-        writes.local++
-        if (home) writes.home++
+        writes++
         const dropped = []
         for (const key of [...data.keys()]) {
-          if (groupOf(key) === 'home' ? !home : schedule && !/^\/(home|schedule)\b/.test(key)) continue
+          if (schedule && !/^\/(home|schedule)\b/.test(key)) continue
           data.delete(key)
-          if (groupOf(key) === 'local' && !key.includes('?')) dropped.push(key)
+          if (!key.includes('?')) dropped.push(key)
         }
         return dropped
       },
     }
+  }
+
+  // 任务失败、被拒绝或没有开始的原因。
+  const taskCauses = {
+    no_speech: '没有识别到语音', video_unavailable: '视频已删除或不公开', login_required: '网站要求登录，请联系管理员更新登录状态',
+    subtitles_unavailable: '这个视频没有可用的平台字幕', site_failed: '网站暂时出错，稍后可重试', site_restricted: '网站限制访问',
+    download_failed: '下载失败，稍后可重试', node_tool_missing: '语音服务缺少下载工具，请联系管理员', no_audio: '视频没有声音',
+    file_too_large: '文件过大', link_rejected: '这个链接无法处理', media_expired: '媒体地址过期', transcription_failed: '转写出错',
+    summary_failed: '摘要出错', insufficient_storage: 'Home 存储空间不足，等待恢复', storage_unavailable: 'Home 存储暂不可用',
+    read_interrupted: '处理设备连接中断，恢复后自动继续', probe_interrupted: '处理设备连接中断',
+    result_invalid: '处理结果不能用，可以重试', destination_changed: '处理模型连续更换，可以重试', submission_unknown: '处理设备没有回应，可以重试',
+    resolve_interrupted: '链接解析中断，可以重试', essay_failed: '写作出错', resolve_failed: '链接解析失败',
+    UNSUPPORTED_LINK: '链接不支持', PLATFORM_UNAVAILABLE: 'Home 暂时处理不了这个平台', UNSUPPORTED_FORMAT: '文件格式不支持',
+    TOO_LARGE: '文件过大', INVALID_MATERIAL: '材料不符合要求', PLAN_MISMATCH: 'Home 版本不匹配，请升级',
+    summary_too_large: '内容太长', summary_empty: '没有可以总结的文字',
+  }
+
+  const offline = '处理设备暂时连不上，恢复后自动继续'
+  function transcriptionStatus(run) {
+    const labels = {
+      archive_unavailable: 'NAS 归档失败', upload_unknown: '正在确认上传', uploaded: '正在提交', submission_unknown: '正在确认提交',
+      queued: '排队中', running: '转写中', waiting: '处理中', succeeded: run.missingSubtitles ? '已完成，缺少字幕' : '已完成',
+      rejected: '没有提交成功', unsent: '没有提交成功', expired: '没有提交成功', failed: '转写失败', cancelled: '已取消',
+      wanted: '等原内容入库后开始', held: '没有开始',
+    }
+    if (run.step === 'summary') Object.assign(labels, { running: '正在生成摘要', failed: '摘要失败', queued: '摘要排队中' })
+    if (run.operation === 'research.essay') Object.assign(labels, { running: '正在撰写', failed: '写作失败' })
+    if (run.operation === 'video.transcribe') Object.assign(labels, { running: '正在转写视频' })
+    const reasons = { ...taskCauses, approval_required: offline, node_unverified: offline }
+    if (run.operation === 'article.save' || run.operation === 'link.organize') {
+      const step = { resolve: '解析链接', collect: '采集正文', images: '保存原图', read_images: '读图',
+        refresh: '刷新媒体地址', transcription: '转写视频' }[run.step]
+      if (step) Object.assign(labels, { running: '正在' + step, failed: step + '失败' })
+      Object.assign(labels, { skipped: '无需处理' })
+      Object.assign(reasons, { images_unread: '有图片没识别出来', unsupported_kind: '此链接不是纯图文',
+        collection_expired: '原图已过期，重试会重新采集', checking_source: '正在检查原图' })
+    }
+    const cause = run.reason ?? run.refusal ?? run.held
+    const reason = run.status === 'cancelled' ? '' : Object.hasOwn(reasons, cause) ? ' · ' + reasons[cause] : ''
+    return (Object.hasOwn(labels, run.status) ? labels[run.status] : '状态不明') + reason
+  }
+
+  function managedTaskStatus(row) {
+    const status = row.id ? transcriptionStatus(row) : '原样收件或另行交付'
+    const local = row.local?.status
+    const receipt = local === 'conflict' ? '已入库，你改过摘要，已保留你的版本'
+      : local === 'pending_ack' || local === 'acknowledged' ? '已入库'
+      : row.delivery === 'acknowledged' ? '已存进其他资料库'
+      : row.problem ? '没有入库，' + row.problem
+      : row.delivery === 'pending' ? '等待存入' : ''
+    const missing = row.local?.missing?.includes('subtitles.srt') && !row.missingSubtitles ? '缺少字幕' : ''
+    const meeting = row.operation === 'meeting.minutes' || row.local?.operation === 'meeting.minutes'
+    const essay = row.operation === 'research.essay' || row.local?.operation === 'research.essay'
+    const article = row.operation === 'article.save' || row.local?.operation === 'article.save'
+    const mixed = row.operation === 'link.organize' || row.local?.operation === 'link.organize'
+    const video = row.operation === 'video.transcribe' || row.local?.operation === 'video.transcribe'
+    const branches = []
+    for (const [key, label] of [['article', '图文'], ['video', '视频']]) {
+      const branch = row.branches?.[key]
+      if (!mixed || !branch) continue
+      const attempt = branch.attempt ? '第 ' + branch.attempt + ' 次' : ''
+      branches.push([label, attempt, transcriptionStatus({ ...branch, operation: 'link.organize' })].filter(Boolean).join(' '))
+    }
+    const unread = row.local?.missing?.filter(name => name.startsWith('ocr-')).length
+    return [essay && '研究短文 v1', meeting && '会议纪要 v1', article && '保存图文', mixed && '整理链接', video && '视频转写', status, ...branches, receipt, missing, unread && '读图缺 ' + unread + ' 张', row.target].filter(Boolean).join(' · ')
+  }
+
+  // 任务列表里的一句话状态：颜色、短文字和补充说明。完整状态在「⋯」里。
+  function taskState(row, automatic) {
+    const [text, ...rest] = transcriptionStatus(row).split(' · ')
+    const state = (tone, label = text, note = rest.join(' · ')) => ({ tone, text: label, note })
+    // 成果已经到了，只是还没查到任务的最终状态。
+    if (['queued', 'running'].includes(row.status) && (row.delivery || row.local)) return taskState({ ...row, status: 'succeeded' }, automatic)
+    if (['queued', 'running'].includes(row.status)) return state('run')
+    if (row.status === 'cancelled') return state('')
+    if (['waiting', 'submission_unknown', 'upload_unknown', 'uploaded'].includes(row.status)) return state('run')
+    if (row.status !== 'succeeded') return state('bad')
+    const local = row.local?.status
+    if (local) {
+      const { summary } = row
+      if (!summary || summary.received || summary.status === 'cancelled') return state('ok', '已入库')
+      if (summary.status === 'wanted') return state('run', '正在生成摘要', '')
+      const next = taskState({ ...summary, step: 'summary', delivery: undefined, local: undefined }, automatic)
+      if (next.tone === 'bad') return { ...next, text: '摘要失败', note: [next.text !== '摘要失败' && next.text, next.note].filter(Boolean).join(' · ') }
+      return next.tone === 'ok' ? state('run', '正在生成摘要', '') : next
+    }
+    if (row.problem) return state('bad', '没有入库', row.problem)
+    if (row.delivery === 'pending') return automatic === row.target ? state('run', '正在存入') : state('todo', '等你存入')
+    if (row.delivery === 'acknowledged') return state('', '已存进其他资料库')
+    return state('ok')
+  }
+
+  /** 今天这篇的进度，以及能做的操作。写回本页后不再显示。 */
+  function unknownRunState(run) {
+    if (!run) return
+    const of = (tone, text, ...actions) => ({ tone, text, actions })
+    if (run.received) {
+      return run.received.startsWith('内容库/未知之境/') ? of('ok', '已写好') : of('todo', '写好了。今天的文件已被改过，新文章存进了素材', 'again')
+    }
+    if (run.status === 'succeeded') return of('run', '写好了，正在存入')
+    if (run.status === 'cancelled') return of('', '已取消', 'again')
+    const text = transcriptionStatus({ ...run, operation: 'research.essay' })
+    if (run.status === 'failed') return of('bad', text, run.retryable ? 'retry' : 'again')
+    if (['rejected', 'unsent'].includes(run.status)) return of('bad', text, 'again')
+    if (['queued', 'running'].includes(run.status)) return of('run', text, 'cancel')
+    return of('run', text, ...(run.runId ? ['cancel'] : []))
+  }
+
+  /** 从素材的开头属性里找能播放的来源：托管录音按运行编号，旧录音按历史编号，视频回原链接。 */
+  function mediaOf(content) {
+    const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? ''
+    const field = name => new RegExp('^' + name + ':[ \\t]*"?(.*?)"?[ \\t]*\\r?$', 'm').exec(head)?.[1]
+    if (field('类型') === '视频') {
+      const video = field('来源')
+      return /^https?:\/\/\S+$/.test(video) ? { video } : undefined
+    }
+    const old = field('录音编号')
+    if (/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(old ?? '')) return { audio: '/managed/history/' + old + '/audio' }
+    const run = field('运行编号')
+    if (field('类型') === '录音' && /^[a-f0-9]{32}$/.test(run ?? '')) return { audio: '/managed/originals/' + run }
+  }
+
+  /** 失败、取消或卡住的任务可以用同一内容重新提交，返回要写明的去向。 */
+  function resubmission(row, catalog) {
+    const ready = name => catalog[name]?.state === 'ready' && catalog[name].targets.includes(row.target) ? catalog[name] : undefined
+    const summary = row.summary && ready('summary') ? ready('summary').uses : []
+    const stopped = (row.status === 'failed' && !row.retryable) || ['cancelled', 'waiting'].includes(row.status)
+    if (row.url) {
+      if (!stopped && !['rejected', 'unsent'].includes(row.status)) return
+      const mixed = !row.readImages && ready('mixed')
+      const offer = row.operation === 'video.transcribe' ? ready('video') : mixed || ready('article')
+      return offer && [...new Set([...offer.uses, ...(row.readImages && offer.model ? [offer.model] : []), ...summary])]
+    }
+    // 录音要先从 Home 取回原件，没有建单的只能重新选择文件。
+    if (!stopped || !row.runId || !row.name || ![undefined, 'meeting.minutes'].includes(row.operation)) return
+    const offer = ready(row.operation ? 'minutes' : 'transcription')
+    return offer && [...new Set([...offer.uses, ...(row.operation ? [] : summary)])]
+  }
+
+  // 标出首末差异之间的整段，避免在长逐字稿上执行二次复杂度的比对。
+  function summaryDiff(original, summary, changed) {
+    if (original === summary) return changed ? '预览内容相同，但完整摘要有差异，请打开素材看全文。' : ''
+    const before = original.split('\n'), after = summary.split('\n')
+    let start = 0
+    while (before[start] === after[start]) start++
+    while (before.length > start && after.length > start && before.at(-1) === after.at(-1)) {
+      before.pop()
+      after.pop()
+    }
+    return ['第 ' + (start + 1) + ' 行起', ...before.slice(start).map(line => '- ' + line),
+      ...after.slice(start).map(line => '+ ' + line)].join('\n')
+  }
+
+  function essayPreview(h, data, close) {
+    // 不调用 Markdown 预览器，引用网址保留为纯文本，不加载图片、不导航。
+    return h('div', { style: { overflowWrap: 'anywhere' } },
+      h('button', { className: 'beer-btn', onClick: close }, '收起'),
+      h('h3', null, data.title),
+      data.edited && h('p', { className: 'beer-muted' }, '正文有本地修改，以下引用来自交付原稿。'),
+      data.truncated && h('p', { className: 'beer-muted' }, '仅预览正文前 64 KiB，全文在素材目录中。'),
+      h('pre', { style: { whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' } }, data.text),
+      h('b', null, '参考文献'),
+      data.references.map(ref => h('p', { key: ref.n },
+        '[' + ref.n + '] ' + [ref.author, ref.title, ref.site, ref.published_at, ref.url,
+          '访问于 ' + ref.accessed_at].filter(Boolean).join(' · '))))
+  }
+
+  function catalogStatus(catalog) {
+    if (!catalog || catalog.state === 'unset') return ''
+    if (catalog.state === 'invalid') {
+      const prefix = catalog.transcription?.state === 'invalid' ? '录音转写已停用。' : ''
+      return prefix + '目录无效，请核对 Home 实例和版本'
+    }
+    if (catalog.state === 'unauthorized') return '设备授权不可用，请在设置中重新核验'
+    const item = catalog.transcription
+    if (catalog.state !== 'current' || !item) return '状态未知，请检查网络和连接'
+    const available = [item.state === 'ready' && '录音转写', catalog.minutes?.state === 'ready' && '会议纪要',
+      catalog.article?.state === 'ready' && '保存图文', catalog.mixed?.state === 'ready' && '整理链接',
+      catalog.video?.state === 'ready' && '视频转写', catalog.summary?.state === 'ready' && '摘要',
+      catalog.essay?.state === 'ready' && '研究短文'].filter(Boolean)
+    if (available.length) return available.join(available.length === 2 ? '和' : '、') + '可用'
+    if (item.state === 'unauthorized') return '录音转写暂不可用，请核对语音服务'
+    if (item.state === 'unsupported') return '录音转写需要升级 Beer'
+    if (item.reason === 'paused') return '录音转写已暂停'
+    if (item.reason === 'node_unavailable') return '语音服务暂不可用'
+    if (item.reason === 'template_pending') return '转写服务尚未开放'
+    return '录音转写暂不可用'
+  }
+
+  // 在途目录由服务端合并。断开、切库或卸载后不再采用早先的响应。
+  function watchCatalog(read, show) {
+    let timer, version = 0
+    async function refresh() {
+      const current = ++version
+      clearTimeout(timer)
+      if (document.hidden) return
+      let result
+      try { result = await read() } catch { result = { state: 'unknown' } }
+      if (version !== current) return
+      show(result)
+      timer = setTimeout(refresh, (result.refreshAfter || 30) * 1000)
+    }
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    refresh()
+    return { refresh, stop() {
+      ++version
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+    } }
   }
 
   // 每次选库创建一个独立的组件树。旧窗口和未完成的请求始终保留原资料库标识。
@@ -82,12 +290,13 @@
 .beer select:not(:where(.beer-chat-mount *)){appearance:none;height:30px;border:1px solid var(--line);border-radius:8px;padding:0 28px 0 12px;font:inherit;font-size:13px;color:var(--ink);background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23877d72' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 11px center}
 .beer :focus-visible:not(:where(.beer-chat-mount *)){outline:2px solid var(--accent);outline-offset:1px}
 .beer button:not(:where(.beer-chat-mount *)){transition:background-color .12s,border-color .12s,color .12s}
-.beer-top{position:sticky;top:0;z-index:3;display:flex;gap:10px;align-items:center;padding:8px 14px;padding-inline-start:max(14px,var(--dsh-frame-leading-clearance,0px));border-bottom:0;background:var(--paper);min-width:0;flex-wrap:wrap;padding-block:10px}
+.beer-top{position:sticky;top:0;z-index:3;display:flex;gap:10px;align-items:center;padding:8px 14px;padding-inline-start:max(14px,var(--dsh-frame-leading-clearance,0px));border-bottom:0;background:var(--paper);min-width:0;padding-block:10px}
+.beer-top>*{flex:none}
 .beer-ttl{font-weight:700;font-size:17px;white-space:nowrap;letter-spacing:-.01em}
-.beer-search{flex:0 1 260px;min-width:120px;border:1px solid var(--line);border-radius:9px;background:#fff;padding:0 12px;color:var(--ink);font:inherit;font-size:13px;height:32px}
+.beer-search{flex:0 8 260px;min-width:90px;border:1px solid var(--line);border-radius:9px;background:#fff;padding:0 12px;color:var(--ink);font:inherit;font-size:13px;height:32px}
 .beer-search::placeholder{color:var(--ink3)}
 .beer-search:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
-.beer-vault{margin-left:auto;display:flex;gap:6px;align-items:center;min-width:0;font-size:12px;color:var(--ink2)}
+.beer-vault{flex:0 1 auto;margin-left:auto;display:flex;gap:6px;align-items:center;min-width:0;font-size:12px;color:var(--ink2)}
 .beer-vault span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
 .beer-btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:0 12px;font:inherit;font-size:13px;color:var(--ink);cursor:pointer;white-space:nowrap;height:30px;display:inline-flex;align-items:center;justify-content:center}
 .beer-btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
@@ -95,7 +304,18 @@
 .beer-btn:disabled{opacity:.6;cursor:default}
 .beer-body{flex:1;display:flex;min-height:0;min-width:0}
 .beer-biz{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
-.beer-tabs{display:flex;gap:2px;padding:2px 12px 0;border-bottom:1px solid var(--line);overflow-x:auto;flex:none}
+.beer-tabs{display:flex;gap:2px;padding:2px 12px 0;border-bottom:1px solid var(--line);flex:none;min-width:0;position:relative}
+.beer-tabs-measure{position:absolute;inset:0 0 auto 0;height:0;overflow:hidden;visibility:hidden;display:flex;gap:2px;pointer-events:none}
+.beer-tabs-measure>*{flex:none}
+.beer-tab,.beer-tab-add{flex:none}
+.beer-menu{position:relative;display:inline-flex;min-width:0}
+.beer-menu-pop{position:absolute;top:calc(100% + 4px);right:0;z-index:6;min-width:140px;max-width:260px;max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:1px;padding:5px;border:1px solid var(--line);border-radius:12px;background:#fff;box-shadow:0 8px 28px rgba(72,52,30,.14)}
+.beer-menu-pop button{border:0;background:transparent;border-radius:8px;padding:6px 10px;font:inherit;font-size:13px;color:var(--ink);text-align:left;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+.beer-menu-pop button:hover:not(:disabled),.beer-menu-pop button:focus-visible{background:var(--bg)}
+.beer-menu-pop button:disabled{opacity:.6;cursor:default}
+.beer-menu .beer-btn{min-width:0;max-width:180px;padding:0 8px}
+.beer-menu .beer-btn span{max-width:none;min-width:0}
+.beer-menu i{flex:none;width:6px;height:6px;margin:-3px 2px 0 7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);display:inline-block;vertical-align:middle}
 .beer-tab{padding:6px 11px;border:1px solid transparent;border-radius:9px 9px 0 0;background:transparent;color:var(--ink2);white-space:nowrap;font:inherit;cursor:pointer}
 .beer-tab.on{background:#fff;border-color:var(--line);border-bottom-color:#fff;margin-bottom:-1px;color:var(--ink);font-weight:600}
 .beer-tab:not(.on):hover{background:var(--bg);color:var(--ink)}
@@ -126,7 +346,7 @@
 .beer-card h2{font-size:16px;margin:0 0 6px}
 .beer-muted{color:var(--ink3);font-size:13px}
 .beer-err{background:var(--bad-soft);color:var(--bad);border-radius:8px;padding:6px 10px;margin:8px 0;font-size:12px}
-.beer-chat{flex:none;display:flex;flex-direction:column;border-left:1px solid var(--line);background:#fff;min-height:0}
+.beer-chat{position:relative;z-index:0;isolation:isolate;flex:none;display:flex;flex-direction:column;border-left:1px solid var(--line);background:#fff;min-height:0}
 .beer-chat-hd{display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:0;flex:none}
 .beer-chat-mount{flex:1;min-height:0;display:flex;flex-direction:column}
 .beer-chat-empty{padding:16px 14px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
@@ -170,6 +390,7 @@
 .beer-prev pre{background:var(--bg);border-radius:8px;padding:8px 10px;overflow:auto;font-size:12px}
 .beer-prev code{background:var(--bg);border-radius:4px;padding:0 3px;font-size:12px}
 .beer-prev blockquote{margin:.5em 0;padding-left:10px;border-left:3px solid var(--line);color:var(--ink2)}
+.beer-player{margin:10px 0}
 .beer-props{background:transparent;border-radius:0;padding:0 0 14px;font-size:13px;color:var(--ink3);white-space:pre-wrap;margin-bottom:22px;border-bottom:1px solid var(--line)}
 .beer-wiki{color:var(--accent-ink)}
 .beer-prev img{max-width:100%;height:auto;border-radius:6px;vertical-align:middle}
@@ -184,37 +405,14 @@
 .beer-quota b{color:var(--ink);font-weight:600}
 .beer-quota .full{color:var(--bad)}
 .beer-quota.bad{background:var(--bad-soft);border-color:var(--bad-soft);color:var(--bad)}
-.beer-machines{display:inline-flex;gap:10px;align-items:center;border:1px solid transparent;border-radius:999px;background:var(--bg);padding:0 12px;font:inherit;font-size:12px;color:var(--ink2);white-space:nowrap;cursor:pointer;height:28px}
-.beer-machine{display:inline-flex;gap:4px;align-items:center}
-.beer-machine i{width:7px;height:7px;border-radius:50%;background:var(--ink3);display:inline-block}
-.beer-machine.on i{background:#4f9d69}
-.beer-machines.bad{background:var(--bad-soft);border-color:var(--bad-soft);color:var(--bad)}
-.beer-rec{display:flex;flex-direction:column;gap:14px;min-height:100%;min-width:0}
-.beer-drop{border:1.5px dashed #d9cfc0;border-radius:14px;background:transparent;padding:22px 16px;text-align:center;color:var(--ink2);cursor:pointer;line-height:1.8;font-size:15px}
-.beer-drop:hover{background:#fff;border-color:var(--accent)}
-.beer-drop.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-ink)}
-.beer-rec-list{display:flex;flex-direction:column;gap:14px;min-width:0}
-.beer-rec-item{border:1px solid var(--line);border-radius:14px;background:#fff;padding:16px 20px;display:flex;flex-direction:column;gap:11px;min-width:0;box-shadow:var(--sh)}
-.beer-rec-item.on{border-color:var(--accent);background:var(--accent-soft)}
-/* 五步都完成就不再占一行 */
-.beer-steps:not(:has(.running,.failed,.pending)){display:none}
-.beer-player{border:1px solid var(--line);border-radius:14px;background:#fff;padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0;box-shadow:var(--sh)}
-.beer-player audio{width:100%;min-width:0}
+.beer-top.compact .beer-quota{padding:0 10px}
+.beer-top.compact .beer-quota>span:not(.peak){display:none}
+.beer-top.compact .beer-quota>span i{display:none}
+.beer-quota i{font-style:normal}
 .beer-playchip{border:1px solid var(--line);background:#fff;cursor:pointer;font:inherit;font-size:11px;color:var(--ink2);border-radius:999px;padding:1px 8px;white-space:nowrap}
 .beer-playchip:hover{border-color:var(--accent);color:var(--accent-ink);background:var(--accent-soft)}
-.beer-rec-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
-.beer-rec-hd b{flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
-.beer-steps{display:flex;gap:4px 16px;flex-wrap:wrap}
-.beer-step{font-size:13px;border-radius:999px;padding:0;background:transparent;color:var(--ink3)}
-.beer-step.done{background:transparent;color:#5c7d59;padding:0;font-size:13px}
-.beer-step.running{background:transparent;color:var(--accent-ink);padding:0;font-size:13px;font-weight:600}
-.beer-step.failed{background:transparent;color:var(--bad);padding:0;font-size:13px;font-weight:600}
 .beer-bar{height:5px;border-radius:999px;background:var(--bg);overflow:hidden}
 .beer-bar>i{display:block;height:100%;background:var(--accent);transition:width .2s}
-.beer-summary{background:var(--bg);border-radius:10px;padding:12px 16px;font-size:14px;overflow-wrap:anywhere}
-.beer-summary .beer-prev{padding:0;overflow:visible;font-size:14px;line-height:1.75}
-.beer-summary .beer-prev ul{padding-left:20px;margin:.3em 0}
-.beer-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .beer-art-new{display:flex;gap:6px;padding:0 0 8px}
 .beer-art-new form{display:flex;gap:6px;width:100%;min-width:0}
 .beer-art-new input{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;background:#fff;padding:4px 12px;font:inherit;font-size:13px;color:var(--ink);height:32px}
@@ -335,8 +533,10 @@
 .beer-topic-hd>b{font-size:20px}
 .beer-topic-sec{font-size:13px;color:var(--ink3);padding:0 2px}
 .beer-unk{display:flex;flex-direction:column;gap:16px;min-height:100%;min-width:0}
-.beer-unk-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:14px;background:#fff;padding:12px 16px;box-shadow:var(--sh)}
-.beer-unk-hd input{flex:1 1 220px;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;color:var(--ink);background:#fff;height:32px;font-size:13px}
+.beer-unk-write{max-width:none;display:flex;flex-direction:column;gap:10px}
+.beer-unk-write form input{flex:1 1 240px;min-width:0;font:inherit;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:inherit}
+.beer-unk-daily{display:flex;gap:10px;align-items:flex-start;padding-top:10px;border-top:1px solid var(--line);cursor:pointer}
+.beer-unk-daily small{display:block;margin-top:2px}
 .beer-unk-body{display:flex;gap:16px;min-width:0;align-items:flex-start}
 .beer-unk-body.narrow{flex-direction:column}
 .beer-unk-main{flex:1 1 auto;min-width:0;border:1px solid var(--line);border-radius:14px;background:#fff;padding:6px 12px 12px;box-shadow:var(--sh)}
@@ -344,8 +544,6 @@
 .beer-unk-body.narrow .beer-unk-side{flex:none;width:100%}
 .beer-unk-side .beer-art.on{background:var(--accent-soft);border-color:transparent}
 .beer-art.on .beer-chip{background:#fff}
-.beer-unk-status{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#fff;padding:9px 12px}
-.beer-unk-status .beer-err{margin:0;flex:1 1 240px}
 .beer-topic-list{display:flex;flex-direction:column;gap:2px;border:1px solid var(--line);border-radius:14px;background:#fff;padding:6px;box-shadow:var(--sh)}
 .beer-topic-brief{border:1px solid var(--line);border-radius:12px;background:#fff;padding:0 12px 8px;max-height:420px;overflow:auto}
 .beer-topic-brief summary{cursor:pointer;padding:9px 0;font-weight:600}
@@ -373,17 +571,83 @@
 .beer-gear{border:1px solid transparent;background:transparent;border-radius:999px;width:30px;height:30px;font:inherit;font-size:16px;line-height:1;color:var(--ink2);cursor:pointer;flex:none}
 .beer-gear:hover,.beer-gear[aria-expanded=true]{border-color:var(--accent);color:var(--accent-ink)}
 .beer-gear:hover{background:var(--bg)}
-.beer-set{flex:1;overflow:auto;padding:4px 14px 14px;display:flex;flex-direction:column;gap:10px;min-height:0}
-.beer-set h3{font-size:12px;color:var(--ink3);font-weight:600;letter-spacing:.04em;margin:8px 0 0}
-.beer-secret{border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
-.beer-secret-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
-.beer-secret-hd b{font-size:13px}
-.beer-secret-hd code{font-size:11px;color:var(--ink3)}
+.tc{display:flex;flex-direction:column;gap:28px;max-width:880px;margin:0 auto;padding-top:8px;container-type:inline-size;overflow-wrap:anywhere}
+.tc h2{font-size:16px;line-height:24px;margin:0;font-weight:650;letter-spacing:-.01em}
+.tc-hd{display:flex;align-items:center;gap:10px;min-height:32px;margin-bottom:10px;flex-wrap:wrap}
+.tc .sp{flex:1}
+.tc-link{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--ink3)}
+.tc-dot{width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none}.tc-dot.ok{background:var(--ok)}
+.tc .beer-card{max-width:none;padding:0;overflow:hidden}
+.tc-form{padding:20px 22px 18px;display:flex;flex-direction:column;gap:14px}
+.tc-form>*{min-width:0}
+.tc-box{border:1px solid var(--line);border-radius:12px;background:var(--paper);transition:border-color .12s,background-color .12s}
+.tc-box:focus-within{background:#fff;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.tc-box.over{border-color:var(--accent);background:#fdf6f2}
+.tc-box textarea,.tc-box textarea:focus-visible{display:block;width:100%;min-height:84px;border:0;outline:0;background:none;padding:16px 18px 6px;resize:none;font:inherit;font-size:15px;line-height:1.7;color:var(--ink);field-sizing:content;max-height:240px}
+.tc-box ::placeholder{color:#8d8276}
+.tc-bar{display:flex;align-items:center;gap:12px;padding:6px 10px 10px;min-height:46px;flex-wrap:wrap;font-size:13px;color:var(--ink3)}
+.tc svg{width:17px;height:17px;flex:none}
+.tc-bar .beer-btn svg{width:16px;height:16px;margin-right:7px;color:var(--accent)}
+.tc-items{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.tc-items li{display:flex;align-items:center;gap:10px;padding:9px 14px;font-size:13px;color:var(--ink2);min-width:0}
+.tc-items li+li{border-top:1px solid var(--line)}
+.tc-items li>svg{color:var(--ink3)}
+.tc-items li>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tc-items li.no{color:var(--bad);background:var(--bad-soft)}.tc-items li.no>svg{color:var(--bad)}
+.tc-opts{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
+.tc-opts label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);cursor:pointer}
+.tc-foot{display:flex;align-items:center;gap:18px}
+.tc-foot>.beer-muted,.tc-foot>.tc-opts{flex:1;min-width:0}
+.tc-foot .beer-btn{height:36px;padding:0 18px;font-size:14px;flex:none}
+.tc-foot .beer-btn.pri:disabled{background:var(--bg);border-color:var(--bg);color:var(--ink3);opacity:1}
+.tc-part{padding:12px 22px;border-top:1px solid var(--line);font-size:13px}
+.tc-part progress{accent-color:var(--accent);flex:1;min-width:80px}
+.tc-task+.tc-task{border-top:1px solid var(--line)}
+.tc-row{display:flex;align-items:center;gap:14px;padding:14px 20px;min-width:0}
+.tc-row .m{flex:1;min-width:0}
+.tc-row .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.tc-row .s{font-size:13px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tc-row .ri{width:34px;height:34px;border-radius:9px;background:var(--bg);color:var(--ink2);display:grid;place-items:center;flex:none}
+.tc-st{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--ink2);white-space:nowrap}
+.tc-st i{width:7px;height:7px;border-radius:50%;background:var(--ink3)}
+.tc-st.ok i{background:var(--ok)}.tc-st.bad{color:var(--bad)}.tc-st.bad i{background:var(--bad)}.tc-st.todo{color:var(--accent-ink)}.tc-st.todo i{background:var(--accent)}
+.tc-st.run i{background:var(--warn);animation:tc-pulse 1.4s ease-in-out infinite}
+@keyframes tc-pulse{50%{opacity:.3}}@media(prefers-reduced-motion:reduce){.tc-st.run i{animation:none}}
+.tc-row .a{display:flex;justify-content:flex-end;min-width:92px}
+.tc-more{border:0;background:none;color:var(--ink3);font:inherit;width:30px;height:30px;border-radius:8px;cursor:pointer;flex:none}
+.tc-more:hover,.tc-more[aria-expanded=true]{background:var(--bg);color:var(--ink)}
+.tc-det{padding:0 20px 16px 68px;font-size:13px;color:var(--ink3);display:flex;flex-direction:column;gap:10px}
+.tc-task>.beer-err{margin:0 20px 14px 68px}
+.tc-view{padding:0 20px 16px 68px}
+.tc-empty{padding:30px 20px;text-align:center;color:var(--ink3)}.tc-empty b{display:block;color:var(--ink2);font-weight:600}
+.tc-empty .beer-rowo{justify-content:center;margin-top:14px}
+.tc-note{display:flex;align-items:center;gap:14px;margin-bottom:10px;padding:10px 12px 10px 16px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);font-size:13px}.tc-note span{flex:1}
+.beer input.tc-sw{appearance:none;flex:none;width:34px;height:20px;border:0;border-radius:999px;background:#d8cfc1;position:relative;margin:0;cursor:pointer;transition:background-color .15s}
+.tc-sw::after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#fff;top:2px;left:2px;transition:left .15s}
+.beer input.tc-sw:checked{background:var(--ok)}.tc-sw:checked::after{left:16px}.tc-sw:disabled{opacity:.5}
+@container (max-width:560px){.tc-row{gap:8px 12px;padding:14px 16px}.tc-row:not(.flat){flex-wrap:wrap}.tc-row:not(.flat) .m{flex:1 1 calc(100% - 46px)}.tc-row .tc-st{flex:1;padding-left:46px}.tc-row .a{min-width:0}.tc-det,.tc-view{padding-left:16px;padding-right:16px}.tc-task>.beer-err{margin-left:16px}.tc-form{padding:16px}.tc-foot{flex-wrap:wrap}.tc-foot>.beer-muted{flex-basis:100%}.tc-foot .beer-btn{margin-left:auto}}
+.st-modal{width:min(820px,100%);height:min(600px,100%)}
+.st{flex:1;display:grid;grid-template-columns:216px minmax(0,1fr);min-height:0}
+.st-nav{background:var(--paper);border-right:1px solid var(--line);padding:14px 10px;overflow:auto}
+.st-nav h4{margin:14px 10px 6px;font-size:12px;font-weight:500;color:var(--ink3)}.st-nav h4:first-child{margin-top:0}
+.st-nav button{display:flex;align-items:center;gap:10px;width:100%;height:38px;padding:0 10px;border:0;border-radius:9px;background:none;font:inherit;font-size:14px;color:var(--ink2);cursor:pointer;text-align:left}
+.st-nav button:hover{background:var(--bg)}.st-nav button[aria-current=true]{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgba(72,52,30,.12)}
+.st-nav button span{flex:1}.st-nav i{width:7px;height:7px;border-radius:50%;background:#d0c6b8;flex:none}.st-nav i.ok{background:var(--ok)}.st-nav i.todo{background:var(--accent)}
+.st-main{padding:22px 26px 26px;overflow:auto;min-width:0;overflow-wrap:anywhere}
+.st-h{display:flex;align-items:center;gap:10px;min-height:32px}.st-h h3{margin:0;font-size:17px;font-weight:650}.st-h .beer-btn,.st-h .tc-sw{margin-left:auto!important}
+.st-d{margin:6px 0 22px;color:var(--ink2);line-height:1.65;max-width:52ch}
+.st-f{margin-bottom:20px}.st-f .lb{display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:13px;font-weight:600}
+.st-f .lb em{font-style:normal;font-weight:400;color:var(--ink3)}.st-f .lb em.ok{color:var(--ok)}.st-f .lb em.bad{color:var(--bad)}
+.st-f form{display:flex;gap:8px;margin:0}
+.st-f input{flex:1;min-width:0;height:38px;border:1px solid #ddd4c7;border-radius:9px;padding:0 12px;font:inherit;font-size:14px;background:#fff;color:var(--ink)}
+.beer .st-f input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}.st-f input::placeholder{color:#8d8276}
+.st-f .beer-btn{height:38px;padding:0 16px;font-size:14px;flex:none}
+.st-hint{display:block;margin-top:7px;font-size:13px;line-height:1.6;color:var(--ink3)}
+.st-kv{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px 14px;margin:0 0 18px}.st-kv dt{color:var(--ink3)}.st-kv dd{margin:0}
+.st-code{font-size:26px;font-weight:650;letter-spacing:.1em;font-variant-numeric:tabular-nums;margin:0 0 14px}
+.st-act{display:flex;gap:8px;align-items:center;margin-top:18px;flex-wrap:wrap}.st-act .beer-btn{height:36px;padding:0 14px}
+@media(max-width:700px){.st{grid-template-columns:1fr;grid-template-rows:auto 1fr}.st-nav{display:flex;gap:4px;border-right:0;border-bottom:1px solid var(--line);padding:8px}.st-nav h4{display:none}.st-nav button{width:auto;white-space:nowrap}.st-main{padding:18px}.st-f form{flex-wrap:wrap}}
 .beer-chip.ok{background:#e3f1e7;color:#2f7a48}
-.beer-secret form{display:flex;gap:6px;align-items:center;min-width:0}
-.beer-secret input{flex:1;min-width:0;border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;background:#fff;color:var(--ink)}
-.beer-secret input:focus{outline:none;border-color:var(--accent)}
-.beer-secret .beer-err{margin:0}
 .beer-cfg{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;font-size:12px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--paper)}
 .beer-cfg dt{color:var(--ink2)}
 .beer-cfg dd{margin:0;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -458,7 +722,7 @@
 .beer-sched-box:hover{border-color:var(--ok)}
 .beer-sched-dot{flex:none;width:18px;text-align:center;color:var(--accent);font-weight:700;line-height:1.7;height:18px;margin-top:4px;font-size:0;display:grid;place-items:center}
 .beer-sched-dot::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
-.beer-sched-when{flex:none;width:88px;padding-top:1px;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.beer-sched-when{flex:none;width:96px;text-autospace:no-autospace;padding-top:1px;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
 .beer-sched-day{display:block;font-size:11px;color:var(--ink3)}
 .beer-sched-when.bad{color:var(--bad);font-weight:500}
 .beer-sched-when.plan{color:var(--ink2)}
@@ -531,11 +795,24 @@
 .beer-home-sum{color:var(--ink2)}
 .beer-home-sum b{color:var(--bad);font-weight:600}
 .beer-home-week{margin-left:auto;font-size:13px;color:var(--ink3)}
+.beer-home.narrow .beer-home-week{margin-left:0;flex-basis:100%}
+/* 日程卡片很窄时，日期单独一行，标题换到下面 */
+.beer-sched{container-type:inline-size}
+@container (max-width:370px){
+.beer-sched-item{flex-wrap:wrap;gap:0 10px}
+.beer-sched-when{width:auto;flex:1 0 calc(100% - 80px)}
+.beer-sched-body{flex:1 1 calc(100% - 28px);margin-left:28px}
+.beer-sched-planmenu{margin-left:34px}
+.beer-sched-del{position:absolute;right:6px;top:5px}
+.beer-sched-step{flex-wrap:wrap}
+.beer-sched-steptitle{flex:1 1 calc(100% - 22px)}
+.beer-sched-sest{margin-left:22px}
+}
 .beer-home-grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr);gap:16px;align-items:start;min-width:0}
 .beer-home.narrow .beer-home-grid{grid-template-columns:1fr;display:flex;flex-direction:column;align-items:stretch}
 .beer-home.narrow .beer-home-col{display:contents}
 .beer-home.narrow .beer-home-col>*{order:3}
-.beer-home.narrow .beer-home-col>.beer-found,.beer-home.narrow .beer-home-col>:has(>.beer-wait .beer-wait-row){order:-1}
+.beer-home.narrow .beer-home-col>:has(>.beer-wait .beer-wait-row){order:-1}
 .beer-home-col{display:flex;flex-direction:column;gap:16px;min-width:0}
 .beer-home-card{border:1px solid var(--line);border-radius:14px;background:#fff;padding:15px 18px;display:flex;flex-direction:column;gap:8px;min-width:0;box-shadow:var(--sh)}
 .beer-home-card .beer-chip{font-variant-numeric:tabular-nums}
@@ -558,23 +835,6 @@
 .beer-home-rec .beer-bar{flex:0 0 90px}
 .beer-home-rec .beer-linkbtn{white-space:nowrap}
 .beer-linkbtn:hover{text-decoration:underline;text-underline-offset:3px}
-/* 识别到日程（#55）：右栏最上方，只在有未确认的识别结果时显示 */
-.beer-found{display:flex;flex-direction:column;gap:8px;min-width:0;border:1px solid var(--accent);border-radius:12px;background:linear-gradient(180deg,var(--accent-soft),#fff 58%);padding:12px 14px;box-shadow:0 0 0 3px rgba(217,105,74,.07)}
-.beer-found-hd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
-.beer-found-hd>b{font-size:14px}
-.beer-found-pulse{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 0 rgba(217,105,74,.45);animation:beer-found-pulse 1.8s infinite}
-@keyframes beer-found-pulse{0%{box-shadow:0 0 0 0 rgba(217,105,74,.45)}70%{box-shadow:0 0 0 7px rgba(217,105,74,0)}100%{box-shadow:0 0 0 0 rgba(217,105,74,0)}}
-.beer-found-x{margin-left:auto;flex:none;border:0;background:none;color:var(--ink3);font:inherit;font-size:14px;line-height:1;cursor:pointer;padding:2px 4px}
-.beer-found-x:hover{color:var(--ink)}
-.beer-found-entry{display:flex;flex-direction:column;gap:7px;border-top:1px solid var(--line);padding-top:8px;min-width:0}
-.beer-found-entry:first-of-type{border-top:0;padding-top:0}
-.beer-found-item{display:flex;flex-direction:column;gap:4px;min-width:0}
-.beer-found-title{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
-.beer-found-title b{font-size:13px;font-weight:600;overflow-wrap:anywhere}
-.beer-found-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 10px;font-size:13px;min-width:0}
-.beer-found-kv>span:nth-child(odd){color:var(--ink3)}
-.beer-found-kv>span:nth-child(even){color:var(--ink2);overflow-wrap:anywhere}
-.beer-found-acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 /* 等你处理（#48）：类型图标 + 状态行 + 平台版本状态 + 具体动作 */
 .beer-wait{display:flex;flex-direction:column;gap:2px;min-width:0}
 .beer-wait-longest{margin-left:auto}
@@ -799,6 +1059,102 @@
       return width
     }
 
+    /** 小下拉菜单：点外面、按 Esc 或选中一项就收起。items：[{ key, label, onClick, disabled }]。 */
+    function Menu({ label, title, className, items }) {
+      const [open, setOpen] = useState(false)
+      const ref = useRef(null)
+      useEffect(() => {
+        if (!open) return undefined
+        const away = e => { if (!ref.current?.contains(e.target)) setOpen(false) }
+        document.addEventListener('pointerdown', away)
+        return () => document.removeEventListener('pointerdown', away)
+      }, [open])
+      return h('div', {
+        className: 'beer-menu', ref,
+        onKeyDown: e => {
+          if (e.key !== 'Escape' || !open) return
+          e.stopPropagation()
+          setOpen(false)
+          ref.current?.querySelector('button')?.focus()
+        },
+      },
+        h('button', {
+          type: 'button', className, title, 'aria-label': title, 'aria-haspopup': 'menu', 'aria-expanded': open,
+          onClick: () => setOpen(value => !value),
+        }, h('span', null, label), h('i', { 'aria-hidden': true })),
+        open && h('div', { className: 'beer-menu-pop', role: 'menu' }, items.map(item => h('button', {
+          key: item.key, type: 'button', role: 'menuitem', disabled: item.disabled, title: item.title,
+          onClick: () => { setOpen(false); item.onClick() },
+        }, item.label))))
+    }
+
+    /** 分页栏：按实际宽度排，放不下的收进「更多」。当前分页总在外面，不出现滚动条。 */
+    function TabBar({ tabs, tab, onSelect, canAdd, formOpen, onToggleForm }) {
+      const navRef = useRef(null)
+      const measureRef = useRef(null)
+      const [shown, setShown] = useState(tabs.length)
+      const label = t => (t.id === 'home' ? '⌂ ' : '') + t.title
+      const names = tabs.map(t => label(t) + (t.custom ? '*' : '')).join('|')
+
+      React.useLayoutEffect(() => {
+        const nav = navRef.current
+        if (!nav) return undefined
+        const GAP = 2
+        const fit = () => {
+          const style = getComputedStyle(nav)
+          const room = nav.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+          const widthOf = el => { const s = getComputedStyle(el); return el.offsetWidth + parseFloat(s.marginLeft) + parseFloat(s.marginRight) + GAP }
+          const [more, add, sep, ...cells] = [...measureRef.current.children].map(widthOf)
+          const firstCustom = tabs.findIndex(t => t.custom)
+          const active = tabs.findIndex(t => t.id === tab)
+          // 前 count 个加上当前分页排在一起要多宽
+          const need = count => {
+            const on = cells.map((_, i) => i < count || i === active)
+            const total = cells.reduce((sum, w, i) => sum + (on[i] ? w : 0), 0)
+            const custom = firstCustom >= 0 && on.some((v, i) => v && i >= firstCustom)
+            return total + (custom ? sep : 0) + (canAdd ? add : 0) + (on.includes(false) ? more : 0)
+          }
+          let count = cells.length
+          while (count > 0 && need(count) > room) count--
+          setShown(count)
+        }
+        fit()
+        if (typeof ResizeObserver !== 'function') return undefined
+        const ro = new ResizeObserver(fit)
+        ro.observe(nav)
+        ro.observe(measureRef.current.lastElementChild) // 字体换了宽度也会变
+        return () => ro.disconnect()
+      }, [names, tab, canAdd])
+
+      const visible = tabs.filter((t, i) => i < shown || t.id === tab)
+      const hidden = tabs.filter(t => !visible.includes(t))
+      const renderTab = t => h('button', {
+        key: t.id, role: 'tab', 'aria-selected': t.id === tab,
+        className: 'beer-tab' + (t.id === tab ? ' on' : ''), onClick: () => onSelect(t.id),
+        title: t.custom ? `自定义分页 · ${t.folder}` : undefined,
+      }, label(t))
+      const customTabs = visible.filter(t => t.custom)
+      return h('nav', { className: 'beer-tabs', role: 'tablist', ref: navRef },
+        h('div', { className: 'beer-tabs-measure', 'aria-hidden': true, ref: measureRef },
+          h('span', { className: 'beer-menu' }, h('span', { className: 'beer-tab' }, '更多', h('i'))),
+          h('span', { className: 'beer-tab-add' }, '＋'),
+          h('span', { className: 'beer-tabs-sep' }),
+          // 都按选中时的粗体量，切换分页时不会忽然放不下
+          tabs.map(t => h('span', { key: t.id, className: 'beer-tab on' }, label(t)))),
+        visible.filter(t => !t.custom).map(renderTab),
+        customTabs.length > 0 && h('span', { key: 'sep', className: 'beer-tabs-sep', 'aria-hidden': true }),
+        customTabs.map(renderTab),
+        hidden.length > 0 && h(Menu, {
+          key: 'more', label: '更多', title: '更多分页', className: 'beer-tab',
+          items: hidden.map(t => ({ key: t.id, label: t.title, title: t.custom ? `自定义分页 · ${t.folder}` : undefined, onClick: () => onSelect(t.id) })),
+        }),
+        canAdd && h('button', {
+          key: 'add', type: 'button', className: 'beer-tab-add',
+          onClick: onToggleForm, 'aria-expanded': formOpen,
+          title: '添加自定义分页', 'aria-label': '添加自定义分页',
+        }, '＋'))
+    }
+
     // ---- 库访问：分页绑定文件夹的列表 + 预览 / 编辑 / 保存（冲突时只提示，不覆盖） ----
 
     const fmtTime = iso => {
@@ -848,7 +1204,7 @@
     function renderInline(text, keyBase, base) {
       const out = []
       // <https://…> 是 Markdown 的自动链接：未知之境的参考文献（#92）就这样写，Obsidian 里也能点
-      const re = /(`[^`]+`|!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\((?:https?:[^)\s]+)\)|<https?:\/\/[^\s<>]+>|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\*[^*\s][^*]*\*)/g
+      const re = /(`[^`]+`|!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)|\[[^\]]+\]\((?:https?:[^)\s]+|[^)\s:/]+\.(?:md|srt|txt|json|bin))\)|<https?:\/\/[^\s<>]+>|\*\*[^*]+\*\*|\[\[[^\]]+\]\]|\*[^*\s][^*]*\*)/g
       let last = 0
       let m
       let i = 0
@@ -869,7 +1225,9 @@
           out.push(h(PreviewImage, { key, src: imageSrc(m[2], base), alt, width }))
         } else if (tok.startsWith('[') && !tok.startsWith('[[')) {
           const m = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok)
-          out.push(h('a', { key, href: m[2], target: '_blank', rel: 'noopener noreferrer' }, m[1]))
+          // 同一条素材里的文件从左侧列表打开，这里只显示名字。
+          out.push(/^https?:/.test(m[2]) ? h('a', { key, href: m[2], target: '_blank', rel: 'noopener noreferrer' }, m[1])
+            : h('span', { key, className: 'beer-wiki', title: m[2] }, m[1]))
         } else if (tok.startsWith('<')) {
           const href = tok.slice(1, -1)
           out.push(h('a', { key, href, target: '_blank', rel: 'noopener noreferrer' }, href))
@@ -1262,6 +1620,7 @@
       const [results, setResults] = useState(null) // { query, total, groups } | 带 error
       const [busy, setBusy] = useState(false)
       const [selected, setSelected] = useState(0)
+      const [rebuild, setRebuild] = useState(null) // null | { busy } | { text }
       const inputRef = useRef(null)
       const searched = useRef(null)
 
@@ -1311,6 +1670,16 @@
         const next = e.target.checked
         setIncludeTrash(next)
         if (searched.current) run(searched.current, next)
+      }
+
+      const rebuildCache = async () => {
+        setRebuild({ busy: true })
+        inputRef.current?.focus() // 按钮禁用后会丢焦点，Esc 和方向键就失灵了
+        try {
+          const { files, ms } = await api('POST', '/search/rebuild')
+          setRebuild({ text: `已重新读取 ${files} 个文件，用时 ${ms} 毫秒` })
+          if (searched.current) await run(searched.current, includeTrash)
+        } catch (e) { setRebuild({ text: e.message }) }
       }
 
       return h('div', {
@@ -1370,6 +1739,12 @@
           h('span', null, h('span', { className: 'beer-kbd' }, '↑↓'), ' 选择'),
           h('span', null, h('span', { className: 'beer-kbd' }, '↵'), ' 在工作台打开'),
           h('span', null, h('span', { className: 'beer-kbd' }, 'Esc'), ' 关闭'),
+          h('button', {
+            type: 'button', className: 'beer-linkbtn', style: { marginLeft: 0, fontSize: 'inherit', color: 'inherit' },
+            title: '清掉搜索缓存，重新读取整个资料库', disabled: rebuild?.busy, onClick: rebuildCache,
+            onKeyDown: e => { if (e.key === 'Enter') e.stopPropagation() }, // 回车是点按钮，不是打开选中的结果
+          }, rebuild?.busy ? '重建中…' : '重建搜索'),
+          rebuild?.text && h('span', { role: 'status' }, rebuild.text),
           h('button', { className: 'beer-linkbtn', onClick: () => onAskAI(text) }, '找不到？让 AI 在库里找 →'))))
     }
 
@@ -2217,27 +2592,77 @@
         topicList)
     }
 
-    // ---- 未知之境分页（#92）：每天一篇 AI 联网检索后写的文章，文末附参考文献 ----
-    // 文章由家里转交 Brew 写，要几分钟：在写时每隔几秒问一次进度，不挡其他分页。
-    // 顶部一句提示词 +「重新生成」（会覆盖当天的文件）；右侧列出往期，点开可以读。
-    const UNKNOWN_POLL_MS = 5000
-
-    /** 当天任务（只认今天的）：running / failed / null。 */
-    function todayJob(data) {
-      return data?.job && data.job.date === data.date ? data.job : null
+    /** 本页的写作入口。提交一步完成，只有覆盖当天已有的文章前才确认。 */
+    function UnknownWriter({ data, catalog, update }) {
+      const offer = catalog?.essay?.state === 'ready' ? catalog.essay : undefined
+      const [prompt, setPrompt] = useState('')
+      const [target, setTarget] = useState('')
+      const [busy, setBusy] = useState('')
+      const [error, fail] = useState('')
+      const { run, daily } = data
+      const chosen = offer && (offer.targets.includes(target) ? target : offer.targets[0])
+      const act = async (label, work) => {
+        setBusy(label)
+        fail('')
+        try { await work() } catch (e) { fail(e.message) } finally { setBusy('') }
+      }
+      const write = (text, note) => {
+        if (data.exists && !window.confirm('今天已经有一篇。写好后会覆盖它，确定重写吗？\n如果这期间你改过今天的文件，新文章会存进素材，不会覆盖你的修改。')) return
+        return act(note, async () => {
+          update(await api('POST', '/unknown/write', { prompt: text, target: chosen, replace: data.exists }))
+          setPrompt('')
+        })
+      }
+      const toggle = enabled => act(enabled ? '正在打开…' : '正在关闭…', async () => {
+        update(await api('PUT', '/unknown/daily', enabled ? { enabled, target: chosen } : { enabled }))
+        if (enabled && (await api('POST', '/unknown/daily/run', {})).submitted) update(await api('GET', '/unknown'))
+      })
+      const control = (action, label) => act(label, async () => {
+        await api('POST', essayPath + '/' + run.id + '/' + action, action === 'retry' ? { attempt: run.attempt } : {})
+        update(await api('POST', '/unknown/refresh', {}))
+      })
+      const polling = !!run?.active
+      useEffect(() => {
+        if (!polling) return
+        let gone = false
+        const timer = setInterval(() => api('POST', '/unknown/refresh', {}).then(next => { if (!gone) update(next) }).catch(() => {}), 5000)
+        return () => { gone = true; clearInterval(timer) }
+      }, [polling])
+      const button = (label, onClick, primary, disabled) => h('button', { key: label, type: 'button',
+        className: 'beer-btn' + (primary ? ' pri' : ''), disabled: !!busy || disabled, onClick }, label)
+      const state = unknownRunState(run)
+      const uses = offer?.uses.join('、')
+      return h('section', { className: 'beer-card beer-unk-write', 'aria-label': '写一篇' },
+        h('form', { className: 'beer-rowo', onSubmit: e => { e.preventDefault(); if (!busy && offer && !polling) write(prompt.trim(), '正在提交…') } },
+          h('input', { value: prompt, maxLength: 200, disabled: !offer || !!busy, 'aria-label': '写作方向',
+            placeholder: '想读什么方向？留空就随意写一篇', onChange: e => setPrompt(e.target.value) }),
+          offer?.targets.length > 1 && h('select', { value: chosen, disabled: !!busy, 'aria-label': '交付目标', onChange: e => setTarget(e.target.value) },
+            offer.targets.map(value => h('option', { key: value, value }, value))),
+          h('button', { type: 'submit', className: 'beer-btn pri', disabled: !offer || !!busy || polling }, data.exists ? '重写今天这篇' : '写今天这篇')),
+        h('div', { className: 'beer-muted' }, offer
+          ? '写作方向和近期标题会发往：' + uses + '。使用云端模型写作，并联网检索资料。'
+          : '连接 Home 并开通研究短文后，可以在这里写新文章。'),
+        (busy || state) && h('div', { className: 'beer-rowo' },
+          h('span', { className: 'tc-st ' + (busy ? 'run' : state.tone), role: 'status' }, h('i'), busy || state.text),
+          state?.actions.includes('retry') && button('重试', () => control('retry', '正在重试…')),
+          state?.actions.includes('again') && offer && button('重新提交', () => write(run.prompt ?? '', '正在提交…')),
+          state?.actions.includes('cancel') && button('取消', () => control('cancel', '正在取消…'))),
+        error && h('div', { className: 'beer-err', role: 'alert' }, error),
+        h('label', { className: 'beer-unk-daily' },
+          h('input', { type: 'checkbox', role: 'switch', className: 'tc-sw', checked: !!daily?.enabled, disabled: !!busy || (!offer && !daily?.enabled),
+            onChange: e => toggle(e.target.checked) }),
+          h('span', null, h('b', null, '每天自动写一篇'),
+            h('small', { className: 'beer-muted' }, '打开后，每天第一次打开 Beer 时自动写，不再逐次确认。每次都会使用云端模型和联网检索' + (offer ? '，发往 ' + uses : '') + '。'))))
     }
 
-    function UnknownView({ narrow, onError }) {
-      const { home } = React.useContext(Connections)
+    function UnknownView({ narrow, onError, catalog, stamp }) {
       const [data, setData] = useState(() => cachedPage('/unknown') ?? null)
       const [loadError, setLoadError] = useState('')
-      const [prompt, setPrompt] = useState('')
-      const [busy, setBusy] = useState(false)
       const [past, setPast] = useState(null) // 正在看的往期 { path, date, essay }
 
-      const load = useCallback(async ensure => {
+      const load = useCallback(async () => {
         try {
-          setData(await getPage('/unknown' + (ensure ? '?ensure=1' : ''), '/unknown'))
+          setData(await getPage('/unknown'))
           setLoadError('')
           onError('')
         } catch (e) {
@@ -2245,26 +2670,7 @@
           onError(e.message)
         }
       }, [onError])
-      useEffect(() => { load(!!home) }, [load, home])
-
-      const job = home ? todayJob(data) : null
-      const running = job?.status === 'running'
-      useEffect(() => {
-        if (!running) return undefined
-        const timer = setTimeout(() => load(false), UNKNOWN_POLL_MS)
-        return () => clearTimeout(timer)
-      }, [running, data, load])
-
-      const regenerate = async text => {
-        if (busy || running) return
-        if (data?.exists && !window.confirm('重新生成今天的未知之境？写好后会覆盖当天这一篇。')) return
-        setBusy(true)
-        try {
-          setData(await api('POST', '/unknown/regenerate', { prompt: text }))
-          setPast(null)
-          onError('')
-        } catch (e) { onError(e.message) } finally { setBusy(false) }
-      }
+      useEffect(() => { load() }, [load, stamp])
 
       const openEntry = async entry => {
         if (entry.path === data.path) { setPast(null); return }
@@ -2284,18 +2690,6 @@
 
       const entries = data.entries ?? []
       const shown = past ?? (data.exists ? { path: data.path, date: data.date, essay: data.essay } : null)
-      const status = running
-        ? h('div', { className: 'beer-unk-status' },
-          h('span', null, '正在写今天的未知之境…'),
-          h('span', { className: 'beer-muted' },
-            (job.prompt ? `方向：${job.prompt} · ` : '') + '要几分钟，可以先去做别的，关掉 Beer 再打开会接着等。'))
-        : job?.status === 'failed'
-          ? h('div', { className: 'beer-unk-status' },
-            h('div', { className: 'beer-err' }, `今天的未知之境没写成：${job.error || job.code}`),
-            h('button', { className: 'beer-btn pri', disabled: busy, onClick: () => regenerate(job.prompt || '') },
-              busy ? '提交中…' : '重试'))
-          : null
-
       const article = shown
         ? h('div', { className: 'beer-unk-main' },
           past && h('div', { className: 'beer-muted', style: { paddingTop: 8 } },
@@ -2305,9 +2699,7 @@
           h(MarkdownPreview, { source: withoutFrontmatter(shown.essay?.content ?? ''), base: shown.path }))
         : h('div', { className: 'beer-unk-main' },
           h('div', { className: 'beer-muted', style: { padding: '12px 0' } },
-            running ? '写好后会出现在这里。' : '今天还没有未知之境。'),
-          home && !running && !job && h('button', { className: 'beer-btn pri', disabled: busy, onClick: () => regenerate(prompt.trim()) },
-            '写今天的'))
+            '今天还没有未知之境。'))
 
       const side = h('div', { className: 'beer-unk-side' },
         h('div', { className: 'beer-topic-sec', style: { padding: '4px 6px' } }, `往期（${entries.length}）`),
@@ -2322,20 +2714,7 @@
           : h('div', { className: 'beer-muted', style: { padding: '4px 6px' } }, '还没有。'))
 
       return h('div', { className: 'beer-unk' },
-        !home && h('div', { className: 'beer-muted' }, '在设置中启用 Home 后可生成新文章。这里仍能阅读已保存的内容。'),
-        home && h('form', {
-          className: 'beer-unk-hd',
-          onSubmit: e => { e.preventDefault(); regenerate(prompt.trim()) },
-        },
-          h('b', null, `${data.date} 未知之境`),
-          h('input', {
-            value: prompt, maxLength: 200, 'aria-label': '未知之境的提示词',
-            placeholder: '一句话定个方向（可以不填，AI 自己选题）',
-            onChange: e => setPrompt(e.target.value),
-          }),
-          h('button', { className: 'beer-btn pri', type: 'submit', disabled: busy || running },
-            busy ? '提交中…' : running ? '正在写…' : '重新生成')),
-        status,
+        h(UnknownWriter, { data, catalog, update: setData }),
         h('div', { className: 'beer-unk-body' + (narrow ? ' narrow' : '') }, article, side))
     }
 
@@ -3174,7 +3553,7 @@
           onError('')
         } catch (e) { onError(e.message) }
       }, [onError])
-      // refreshKey 变化时重新拉一次：首页「识别到日程」接受新条目后左栏立刻能看到。
+      // refreshKey 变化时重新拉一次：对话里改了日程，左栏很快能看到。
       useEffect(() => { load() }, [load, refreshKey])
 
       // 快速添加（#50）：回车保存到 日程.md，来源「快速添加」。服务端解析日期 / 时刻，
@@ -3445,226 +3824,7 @@
     }
 
 
-    // ---- 识别到日程（#55）：对话里解析出来、还没确认的日程，固定在右栏最上面 ----
-    // 数据来自 GET /schedule/pending（服务端按当前库过滤 schedule-pending 状态）。
-    // 卡片每 5 秒自己刷新一次（窗口回到前台也刷新），对话里刚解析出或刚确认的日程不用手动刷新首页（#87）。
-    // ✕ 只隐藏当前这批条目的编号（新识别结果还会出现），不删服务端状态；
-    // 「改一下」先 dismiss 旧条目再放复述进对话草稿，旧版本之后不能再被接受。
-
-    const PENDING_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-
-    /** 2026-11-20 → 「11 月 20 日 周五」；按本机时区解析，不经过 UTC。 */
-    function pendingDateText(value) {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? ''))
-      if (!m) return value || ''
-      const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-      return `${Number(m[2])} 月 ${Number(m[3])} 日 ${PENDING_WEEKDAYS[date.getDay()]}`
-    }
-
-    /** 同时有计划日和截止日时两个都写出来，不能因为有时刻就把截止日藏掉。 */
-    function pendingWhen(item) {
-      const clock = item.time ? item.time + (item.endTime ? `–${item.endTime}` : '') : ''
-      const plan = item.scheduled ? pendingDateText(item.scheduled) : ''
-      const due = item.due ? pendingDateText(item.due) : ''
-      if (plan && due) return `计划 ${plan}${clock ? ' ' + clock : ''}，${due} 截止`
-      if (clock && plan) return `计划 ${plan} ${clock}`
-      if (clock && due) return `${due} ${clock}`
-      if (clock) return `${clock}（还没定哪天）`
-      if (plan) return `计划 ${plan}`
-      if (due) return `${due} 截止`
-      if (item.duration) return `没排期（约 ${item.duration}）`
-      return '没排期'
-    }
-
-    /** 地点只认服务端写进条目的顶层 location（#55 起 loc= 字段）；旧字段不再猜。 */
-    function pendingLocation(item) {
-      return typeof item.location === 'string' ? item.location.trim() : ''
-    }
-
-    /** 提醒文案由服务端 pendingReminderLabel 算好（default / 30m / off），客户端只渲染。 */
-    function pendingReminder(item) {
-      return typeof item.reminderLabel === 'string' ? item.reminderLabel : ''
-    }
-
-    /** 「改一下」带进对话的内容：把这次识别结果原样复述，让 AI 在草稿里改。 */
-    function pendingRestatement(entry) {
-      const lines = (Array.isArray(entry.items) ? entry.items : []).map(item => {
-        const tags = Array.isArray(item.tags) && item.tags.length ? `（#${item.tags.join(' #')}）` : ''
-        const location = pendingLocation(item)
-        return `· ${pendingWhen(item)} —— ${item.title || '(无标题)'}${tags}`
-          + (location ? `（地点 ${location}）` : '')
-      })
-      return [
-        '帮我改一下这条识别到、还没加入日程的安排（先别建，改完再复述给我确认）：',
-        ...lines,
-      ].join('\n')
-    }
-
-    function PendingScheduleCard({ onError, onAccepted, onRestate, onConfirmed }) {
-      const [entries, setEntries] = useState([])
-      // 只隐藏「点 ✕ 时已经显示过」的条目编号；之后新识别出的条目照常出现。
-      const [hiddenIds, setHiddenIds] = useState([])
-      const [busyId, setBusyId] = useState('')
-      const seq = useRef(0)
-      // #87：服务端返回当前库最近一次确认日程的时间；对话里确认后它会变，首页据此立刻重读左栏和小月历。
-      const confirmedAt = useRef(undefined)
-      // onConfirmed 每次渲染都是新函数，放 ref 里，免得轮询的 effect 跟着重建。
-      const onConfirmedRef = useRef(onConfirmed)
-      onConfirmedRef.current = onConfirmed
-
-      const load = useCallback(async () => {
-        const mine = ++seq.current
-        try {
-          const data = await api('GET', '/schedule/pending')
-          // 轮询 / 接受后的刷新可能乱序返回，只认最后一次发出的请求。
-          if (mine !== seq.current) return
-          setEntries(Array.isArray(data.entries) ? data.entries : [])
-          const latest = data.confirmedAt ?? null
-          if (confirmedAt.current !== undefined && latest !== confirmedAt.current) onConfirmedRef.current?.()
-          confirmedAt.current = latest
-        } catch (e) {
-          if (mine === seq.current) onError(e.message)
-        }
-      }, [onError])
-
-      // #87：5 秒轮询一次，窗口回到前台时也立刻刷新，对话里确认后卡片很快消失。
-      // 即使还没刷新到，服务端也会挡住第二次确认，这里只是让界面别显示过期的卡片。
-      useEffect(() => {
-        load()
-        const timer = setInterval(load, 5000)
-        const onVisible = () => { if (document.visibilityState === 'visible') load() }
-        window.addEventListener('focus', load)
-        document.addEventListener('visibilitychange', onVisible)
-        return () => {
-          clearInterval(timer)
-          window.removeEventListener('focus', load)
-          document.removeEventListener('visibilitychange', onVisible)
-        }
-      }, [load])
-
-      const dropEntry = id => setEntries(list => list.filter(item => item.id !== id))
-
-      /** 接受 / 忽略共用的 404 处理：已经在别处处理过就从卡片消失，不当成失败。 */
-      const handleEntryError = (e, id) => {
-        if (e.status === 404) {
-          dropEntry(id)
-          return
-        }
-        onError(e.message)
-      }
-
-      const accept = async entry => {
-        if (busyId) return
-        setBusyId(entry.id)
-        try {
-          const result = await api('POST', '/schedule/pending/accept', { id: entry.id })
-          dropEntry(entry.id)
-          onError('')
-          onAccepted?.(result)
-        } catch (e) {
-          handleEntryError(e, entry.id)
-        } finally {
-          setBusyId('')
-          load()
-        }
-      }
-
-      const dismiss = async entry => {
-        if (busyId) return
-        setBusyId(entry.id)
-        try {
-          await api('POST', '/schedule/pending/dismiss', { id: entry.id })
-          dropEntry(entry.id)
-          onError('')
-        } catch (e) {
-          handleEntryError(e, entry.id)
-        } finally {
-          setBusyId('')
-        }
-      }
-
-      // 「改一下」先把这条从服务端待确认状态移除，再把复述放进草稿；
-      // 这样用户之后不能又把旧版本「加入日程」，只能接受 AI 改完后的新复述。
-      const restate = async entry => {
-        if (busyId) return
-        setBusyId(entry.id)
-        try {
-          try {
-            await api('POST', '/schedule/pending/dismiss', { id: entry.id })
-          } catch (e) {
-            // 已经不在待确认里（404）说明旧版本也不可能再被接受，继续放复述。
-            if (e.status !== 404) {
-              onError(e.message)
-              return
-            }
-          }
-          dropEntry(entry.id)
-          const text = pendingRestatement(entry)
-          if (onRestate) {
-            onRestate(text)
-            onError('')
-          } else {
-            onError('没有可用对话，先把这条复制到对话里改。')
-          }
-        } finally {
-          setBusyId('')
-        }
-      }
-
-      const hiddenSet = new Set(hiddenIds)
-      const visible = entries.filter(entry => !hiddenSet.has(entry.id))
-      if (visible.length === 0) return null
-
-      const total = visible.reduce((sum, entry) => sum + (Array.isArray(entry.items) ? entry.items.length : 0), 0)
-      return h('div', { className: 'beer-found' },
-        h('div', { className: 'beer-found-hd' },
-          h('span', { className: 'beer-found-pulse', title: '待确认' }),
-          h('b', null, `识别到 ${total} 个日程`),
-          h('span', { className: 'beer-chip warn' }, '待确认'),
-          h('button', {
-            type: 'button', className: 'beer-found-x',
-            title: '收起这些识别结果（本次打开不再显示这些；新识别结果还会出现，不删除服务端状态）',
-            onClick: () => setHiddenIds(ids => [...new Set([...ids, ...visible.map(entry => entry.id)])]),
-          }, '✕')),
-        visible.map(entry => {
-          const items = Array.isArray(entry.items) ? entry.items : []
-          const entrySource = entry.source || items.find(item => item.source)?.source || '对话'
-          return h('div', { key: entry.id, className: 'beer-found-entry' },
-            items.map((item, index) => {
-              const location = pendingLocation(item)
-              const reminder = pendingReminder(item)
-              return h('div', { key: entry.id + '-' + index, className: 'beer-found-item' },
-                h('div', { className: 'beer-found-title' },
-                  h('b', null, item.title || '(无标题)'),
-                  (Array.isArray(item.tags) ? item.tags : []).map(tag => h('span', { key: 'tag-' + tag, className: 'beer-chip' }, tag))),
-                h('div', { className: 'beer-found-kv' },
-                  h('span', null, '时间'), h('span', null, pendingWhen(item)),
-                  location ? h('span', null, '地点') : null,
-                  location ? h('span', null, location) : null,
-                  reminder ? h('span', null, '提醒') : null,
-                  reminder ? h('span', null, '✉ ' + reminder) : null,
-                  h('span', null, '来源'), h('span', null, item.source || entrySource)))
-            }),
-            h('div', { className: 'beer-found-acts' },
-              h('button', {
-                type: 'button', className: 'beer-btn pri', disabled: Boolean(busyId),
-                onClick: () => accept(entry),
-              }, busyId === entry.id ? '加入中…' : '加入日程'),
-              h('button', {
-                type: 'button', className: 'beer-btn', disabled: Boolean(busyId),
-                onClick: () => restate(entry),
-              }, busyId === entry.id ? '改一下…' : '改一下'),
-              h('button', {
-                type: 'button', className: 'beer-btn ghost', disabled: Boolean(busyId),
-                onClick: () => dismiss(entry),
-              }, '忽略')))
-        }),
-        h('div', { className: 'beer-muted' }, '还没加入日程。加入后才写进 日程.md；改一下只放进对话草稿，不会自动发送。'))
-    }
-
-    // ---- 首页：两栏骨架（左「日程与待办」，右「识别到日程 → 小月历 → 等你处理 → 今天的未知之境 → 正在写 → 录音」） ----
-    // 首屏只等快速的 GET /home；GET /home?ensure=1 在首屏之后才发（当天没有就开始写「未知之境」，#92），
-    // 在写 / 失败都只影响「今天的未知之境」卡片。没有会话时照常可用。
+    // ---- 首页：两栏骨架（左「日程与待办」，右「小月历 → 等你处理 → 今天的未知之境 → 正在写 → 录音」） ----
 
     const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
@@ -3795,72 +3955,29 @@
         })))
     }
 
-    // 首页「今天的未知之境」（#92）：标题 +「阅读 →」；在写时每隔几秒问一次 GET /unknown，写好了换成标题。
-    function UnknownHomeCard({ unknown, ensuring, ensureError, onOpenTab }) {
-      const [live, setLive] = useState(unknown)
-      useEffect(() => { setLive(unknown) }, [unknown])
-      const running = live?.status === 'running'
-      useEffect(() => {
-        if (!running) return undefined
-        const timer = setTimeout(async () => {
-          try {
-            const state = await getPage('/unknown')
-            const job = todayJob(state)
-            setLive({
-              path: state.path,
-              exists: state.exists,
-              title: state.essay?.title ?? null,
-              status: job?.status === 'running' ? 'running' : state.exists ? 'ready' : job?.status === 'failed' ? 'failed' : 'none',
-              error: job?.status === 'failed' ? job.error : undefined,
-            })
-          } catch {
-            setLive(current => ({ ...current })) // 家里暂时连不上：过一会儿再问
-          }
-        }, UNKNOWN_POLL_MS)
-        return () => clearTimeout(timer)
-      }, [running, live])
-
-      const state = live ?? { status: 'none' }
-      const open = () => onOpenTab('unknown')
-      let body
-      if (state.exists) {
-        body = h('div', { className: 'beer-home-brieftitle', title: state.path }, state.title || '今天的未知之境已写好')
-      } else if (state.status === 'running' || (ensuring && state.status === 'none')) {
-        body = h('div', { className: 'beer-home-empty' }, '正在写今天的未知之境…')
-      } else if (state.status === 'failed' || ensureError) {
-        body = h('div', { className: 'beer-err', style: { margin: 0 } },
-          `今天的未知之境没写成：${state.error || ensureError}；可以到未知之境分页重试。`)
-      } else {
-        body = h('div', { className: 'beer-home-empty' }, '今天还没有未知之境。')
-      }
+    function UnknownHomeCard({ unknown, onOpenTab }) {
+      const state = unknownRunState(unknown.run)
       return h('div', { className: 'beer-home-card' },
         h('div', { className: 'beer-home-card-hd' },
           h('b', null, '今天的未知之境'),
-          h('button', { type: 'button', className: 'beer-linkbtn', onClick: open }, state.exists ? '阅读 →' : '打开 →')),
-        body,
-        state.exists && state.status === 'running' && h('div', { className: 'beer-muted' }, '正在重新生成…'),
-        state.exists && state.status === 'failed' && h('div', { className: 'beer-muted' }, `重新生成没成功：${state.error}`))
+          h('button', { className: 'beer-linkbtn', onClick: () => onOpenTab('unknown') }, unknown.exists ? '阅读 →' : '查看 →')),
+        unknown.exists && h('div', { className: 'beer-home-brieftitle' }, unknown.title),
+        state && !(unknown.exists && state.tone === 'ok') && h('span', { className: 'tc-st ' + state.tone, role: 'status' }, h('i'), state.text))
     }
 
     function HomeView({
-      narrow, onOpenTab, onOpenArticle, onOpenConflict, onError, onSayInChat, onRestate,
+      catalog, narrow, onOpenTab, onOpenArticle, onOpenConflict, onError, onSayInChat,
     }) {
-      const { home: connected, reminder } = React.useContext(Connections)
+      const { reminder } = React.useContext(Connections)
       const [home, setHome] = useState(() => cachedPage('/home') ?? null)
-      // 录音状态要问家里，单独读：没回来时不占位，不挡其他卡片。
-      const [recordings, setRecordings] = useState(() => cachedPage('/home/recordings') ?? null)
-      const [ensuring, setEnsuring] = useState(true)
-      const [ensureError, setEnsureError] = useState('')
       // #52：小月历和左侧「日程与待办」共用选中的日期；再点同一天清除。
       const [selectedDate, setSelectedDate] = useState('')
-      // 勾选 / 删除 / 接受「识别到日程」后让小月历重新算点和红字，也让左栏日程卡立刻重读。
+      // 勾选 / 删除 / 对话里改了日程后让小月历重新算点和红字，也让左栏日程卡立刻重读。
       const [scheduleRefresh, setScheduleRefresh] = useState(0)
       const selectDate = date => setSelectedDate(current => (current === date ? '' : date))
 
       useEffect(() => {
         let alive = true
-        setEnsuring(!!connected)
-        setEnsureError('')
         const load = async () => {
           try {
             const first = await getPage('/home')
@@ -3871,57 +3988,46 @@
             if (alive) onError(e.message)
             return
           }
-          if (!connected) return
-          // 首屏已经画出来了：ensure 慢慢生成，只补「今天的未知之境」，等待期间别的卡片可能已经更新过。
-          try {
-            const ensured = await api('GET', '/home?ensure=1')
-            if (alive) setHome(current => ({ ...current, tasks: { ...current.tasks, unknown: ensured.tasks.unknown } }))
-          } catch (e) {
-            if (alive) setEnsureError(e.message)
-          } finally {
-            if (alive) setEnsuring(false)
-          }
         }
         load()
         return () => { alive = false }
-      }, [onError, connected])
+      }, [onError])
 
+      // 对话里的 AI 直接写 日程.md，面板没有经手。每 5 秒和回到窗口时看一次版本，变了就重读。
+      const scheduleChanged = useRef(null)
+      scheduleChanged.current = () => {
+        wrote('/schedule')
+        refreshHome()
+      }
       useEffect(() => {
-        if (!connected) return undefined
-        let alive = true
-        getPage('/home/recordings')
-          .then(data => { if (alive) setRecordings(data) })
-          .catch(e => { if (alive) setRecordings({ online: false, error: e.message }) })
-        return () => { alive = false }
-      }, [connected])
+        let alive = true, last
+        const look = async () => {
+          if (document.hidden) return
+          try {
+            const { version } = await api('GET', '/schedule')
+            if (!alive) return
+            if (last !== undefined && version !== last) scheduleChanged.current()
+            last = version
+          } catch { /* 下次再看，读取失败由日程卡片提示 */ }
+        }
+        look()
+        const timer = setInterval(look, 5000)
+        window.addEventListener('focus', look)
+        return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', look) }
+      }, [])
+      const refreshHome = async () => {
+        try { setHome(await getPage('/home')) } catch {}
+        setScheduleRefresh(value => value + 1)
+      }
 
       if (!home) return h('div', { className: 'beer-muted' }, '加载中…')
-
       const { tasks, week } = home
       const pending = tasks.publishPending ?? []
       const conflicts = tasks.editConflicts ?? []
       const writing = tasks.writing ?? []
       const openCount = pending.length + conflicts.length
-      const processing = recordings?.processing ?? []
-      const recordingError = recordings?.online === false ? recordings.error || '读不到录音状态' : ''
-      const showRecording = connected && (processing.length > 0 || recordings?.failedCount > 0 || recordingError)
       // #49：日程数字来自 GET /home 的 schedule.summary；完整列表由卡片自己读 /schedule。
       const scheduleSummary = home.schedule?.summary ?? { today: 0, overdue: 0, dueThisWeek: 0, unscheduled: 0 }
-      // 勾选 / 删除 / 接受识别结果后刷新顶部汇总句（卡片自己的列表已经刷新过），
-      // 并让小月历重新算点和红字、左栏 ScheduleCard 重新读 日程.md。
-      const refreshHome = async () => {
-        try { setHome(await getPage('/home')) } catch {}
-        setScheduleRefresh(value => value + 1)
-      }
-      // 接受一条识别结果后：顶部汇总重算，左栏 ScheduleCard 也立刻刷新。
-      const afterPendingAccepted = () => {
-        refreshHome()
-      }
-      // 日程是在对话里改的，面板没有经手这次写入，先作废之前读到的内容。
-      const afterConfirmedInChat = () => {
-        wrote('/schedule')
-        refreshHome()
-      }
 
       return h('div', { className: 'beer-home' + (narrow ? ' narrow' : '') },
         h('div', { className: 'beer-home-head' },
@@ -3941,16 +4047,15 @@
             refreshKey: `${scheduleRefresh}-${!!reminder}`,
           }),
           h('div', { className: 'beer-home-col' },
-            // 右栏顺序固定为：识别到日程（#55，条件显示）→ 小月历（#52）→ 等你处理（#48）
+            // 右栏顺序固定为：小月历（#52）→ 等你处理（#48）
             // → 今天的未知之境（#92）→ 正在写 → 录音。
-            h(PendingScheduleCard, { onError, onAccepted: afterPendingAccepted, onRestate, onConfirmed: afterConfirmedInChat }),
             h(CalendarCard, {
               selectedDate, onSelectDate: selectDate,
               refreshKey: scheduleRefresh, onError,
             }),
             h('div', { className: 'beer-home-card' },
               h(WaitingCard, { tasks, onOpenTab, onOpenConflict })),
-            (connected || tasks.unknown?.exists) && h(UnknownHomeCard, { unknown: tasks.unknown, ensuring, ensureError, onOpenTab }),
+            (tasks.unknown?.exists || tasks.unknown?.run) && h(UnknownHomeCard, { unknown: tasks.unknown, onOpenTab }),
             h('div', { className: 'beer-home-card' },
               h('div', { className: 'beer-home-card-hd' },
                 h('b', null, '正在写'),
@@ -3969,27 +4074,31 @@
                     className: 'beer-bar',
                     title: `粗略进度：${article.status} ${article.progress}%（按状态估算）`,
                   }, h('i', { style: { width: Math.max(2, article.progress) + '%' } }))))),
-            // 录音只占一行；没有处理中 / 失败的录音、家里也连得上时整行不显示。
-            showRecording && h('div', { className: 'beer-home-rec' },
-              h('b', null, '录音'),
-              recordingError && h('span', { className: 'beer-muted' }, recordingError),
-              processing.length > 0 && h('span', null,
-                `${processing[0].title || processing[0].filename || '未命名录音'} · ${processing[0].step || '处理中'} ${processing[0].progress}%`),
-              processing.length > 0 && h('span', { className: 'beer-bar' },
-                h('i', { style: { width: Math.max(2, processing[0].progress) + '%' } })),
-              processing.length > 1 && h('span', null, `等 ${processing.length} 条`),
-              recordings.failedCount > 0 && h('span', { className: 'beer-chip bad' }, `${recordings.failedCount} 条失败`),
-              h('button', { type: 'button', className: 'beer-linkbtn', onClick: () => onOpenTab('recordings') }, '去录音页 →')))))
+            catalogStatus(catalog) && h('div', { className: 'beer-home-rec' },
+              h('b', null, '托管 Home'),
+              h('span', null, catalogStatus(catalog)),
+              h(ManagedTasks, { compact: true }),
+              h('button', { type: 'button', className: 'beer-linkbtn', onClick: () => onOpenTab('recordings') },
+                '去任务中心 →')))))
     }
 
     // ---- 素材分页：类型 / 标签 / 状态筛选、素材卡片、标签表编辑；点卡片用 LibraryView 预览 ----
 
-    function CaptureMaterial({ onCancel, onSaved, capabilities }) {
+    function CaptureMaterial({ onCancel, onSaved, capabilities, onSubmitLinks }) {
       const [title, setTitle] = useState('')
       const [content, setContent] = useState('')
       const [link, setLink] = useState(false)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
+      const [handled, setHandled] = useState(false)
+      useEffect(() => {
+        setHandled(false)
+        if (!link || !content.trim()) return
+        let active = true
+        const timer = setTimeout(() => api('POST', '/managed/links/inspect', { text: content, preferSubtitles: true })
+          .then(({ items }) => { if (active) setHandled(items.some(item => item.operation)) }).catch(() => {}), 200)
+        return () => { active = false; clearTimeout(timer) }
+      }, [link, content])
       const submit = async e => {
         e.preventDefault()
         if (busy || !content.trim()) return
@@ -4021,13 +4130,15 @@
         error && h('div', { className: 'beer-err', role: 'alert' }, error),
         h('div', { className: 'beer-rowo' },
           h('span', { className: 'beer-muted', style: { flex: '1 1 180px' } }, link
-            ? (capabilities.home ? '平台链接交给 Home。' : '平台链接仅保存网址。') + (capabilities.web ? '其他网址联网提取正文。' : '其他网址仅保存在本地。')
+            ? handled ? '任务中心可以保存这条链接的正文或转写视频。在这里只保存网址。'
+              : capabilities.web ? '普通网页联网提取正文，视频和社交平台链接只保存网址。' : '只保存网址。'
             : '以 Markdown 格式保存在当前资料库。'),
           h('button', { className: 'beer-btn', type: 'button', disabled: busy, onClick: onCancel }, '取消'),
+          handled && h('button', { className: 'beer-btn', type: 'button', disabled: busy, onClick: () => onSubmitLinks(content) }, '去任务中心处理'),
           h('button', { className: 'beer-btn pri', type: 'submit', disabled: busy || !content.trim() }, busy ? '保存中…' : '保存素材')))
     }
 
-    function MaterialsView({ narrow, onError, openRequest, capabilities, notify, vaultPath }) {
+    function MaterialsView({ narrow, onError, openRequest, capabilities, notify, vaultPath, onSubmitLinks }) {
       const [data, setData] = useState(() => cachedPage('/materials') ?? null)
       const [filter, setFilter] = useState({ type: '', tag: '', status: '' })
       const [detail, setDetail] = useState(null)
@@ -4065,10 +4176,6 @@
 
       const captured = result => {
         setCapturing(false)
-        if (result.video) {
-          notify('链接已提交给 Home，可到录音分页查看进度。')
-          return
-        }
         setDetail(result.entry)
         setFilter({ type: '', tag: '', status: '' })
         notify(result.warning || '已保存到 ' + result.entry.path)
@@ -4080,7 +4187,8 @@
         if (!openRequest || handledOpen.current === openRequest.nonce) return
         handledOpen.current = openRequest.nonce
         const parent = openRequest.path.includes('/') ? openRequest.path.slice(0, openRequest.path.lastIndexOf('/')) : '内容库/素材'
-        setDetail({ path: openRequest.path, folder: parent, title: openRequest.path.split('/').pop(), type: '', tags: [] })
+        setDetail({ path: openRequest.path, folder: parent, title: parent === '内容库/素材' ? openRequest.path.split('/').pop() : parent.split('/').pop(), type: '', tags: [],
+          playAt: openRequest.playAt, nonce: openRequest.nonce })
       }, [openRequest])
 
       const choose = patch => setFilter(f => ({ ...f, ...patch }))
@@ -4193,6 +4301,7 @@
               onClick: () => removeEntry(detail, { fromDetail: true }),
             }, removing ? '删除中…' : '删除')),
           h('div', { className: 'beer-muted', style: { overflowWrap: 'anywhere' } }, vaultPath + '/' + detail.path),
+          detail.folder !== '内容库/素材' && h(MaterialMedia, { key: 'media:' + detail.path + detail.nonce, folder: detail.folder, playAt: detail.playAt }),
           h(LibraryView, {
             key: detail.path,
             folder: detail.folder,
@@ -4257,7 +4366,8 @@
             editingTags ? '收起标签表' : '标签表…'),
           h('button', { className: 'beer-btn' + (selectMode ? ' pri' : ''), onClick: toggleSelectMode },
             selectMode ? '退出多选' : '多选素材')),
-        capturing && h(CaptureMaterial, { onCancel: () => setCapturing(false), onSaved: captured, capabilities }),
+        capturing && h(CaptureMaterial, { onCancel: () => setCapturing(false), onSaved: captured, capabilities, onSubmitLinks }),
+        data?.notice && h('p', { className: 'beer-muted', role: 'status' }, data.notice),
         tagEditor,
         // 多选素材放进选题：选一篇「选题」文章，勾选卡片后调用 /topics/materials。
         selectMode && h('div', { className: 'beer-matselectbar' },
@@ -4332,8 +4442,6 @@
 
     // 设置只显示目标地址和凭据状态。切换地址后，必须为新地址单独填写凭据。
     const SERVICES = [
-      ['home', 'Home', 'homeApiBase', '向网关发送录音、平台链接和未知之境选题，读取设备与任务状态。',
-        [['home-api-key', 'Home 访问密钥']]],
       ['reminder', '邮件提醒', 'reminderApiBase', '将日程标题、时间和地点交给发信服务。停用后已创建的提醒仍可能发出。',
         [['reminder-api-key', '发信服务访问密钥']]],
       ['rin', 'Rin 博客', 'rinApiBase', '确认发布时转存文中图片并上传正文。账号和密码仅供本站登录。',
@@ -4343,8 +4451,7 @@
       ['web', '普通网页采集', null, '访问导入的网址提取正文，预览和编辑时允许加载外链图片。'],
     ]
     const AUTOMATIONS = [
-      ['autoAdvanceSchedule', '自动推进重复日程', null, '已结束的重复事件将写入下一次日程。开启邮件服务后按偏好创建提醒。'],
-      ['autoSyncRecordings', '自动取回录音与图文', null, '从当前 Home 取回任务并写入本库，成功后通知 Home 已入库。'],
+      ['autoAdvanceSchedule', '重复日程', null, '已结束的重复事件将写入下一次日程。开启邮件服务后按偏好创建提醒。'],
     ]
     const SECRET_STATUS = {
       present: ['已存', ' ok'],
@@ -4374,12 +4481,9 @@
           setError(err.message || '保存失败')
         } finally { setBusy(false) }
       }
-      return h('div', { className: 'beer-secret' },
-        h('div', { className: 'beer-secret-hd' },
-          h('b', null, label),
-          h('code', null, name),
-          h('span', { className: 'beer-chip' + cls }, text),
-          done && h('span', { className: 'beer-muted', role: 'status' }, '已保存')),
+      return h('div', { className: 'st-f' },
+        h('div', { className: 'lb' }, label,
+          h('em', { className: cls.trim(), role: 'status' }, done ? '已保存' : text)),
         h('form', { onSubmit: save },
           h('input', {
             type: 'password', value, autoComplete: 'new-password', spellCheck: false,
@@ -4387,7 +4491,7 @@
             placeholder: status === 'present' ? '已存，填新值可覆盖' : '填写后点保存',
             onChange: e => { setValue(e.target.value); setError(''); setDone(false) },
           }),
-          h('button', { type: 'submit', className: 'beer-btn pri', disabled: busy }, busy ? '保存中…' : '保存')),
+          h('button', { type: 'submit', className: 'beer-btn', disabled: busy }, busy ? '保存中…' : '保存')),
         error && h('div', { className: 'beer-err', role: 'alert' }, error))
     }
 
@@ -4400,7 +4504,6 @@
       const active = settings.capabilities[name]
       const enabled = settings.enabled[name] ?? active
       const dirty = base.trim() !== original
-      const unavailable = name === 'autoSyncRecordings' && !settings.capabilities.home
       const save = async next => {
         if (busy) return
         setBusy(true)
@@ -4412,32 +4515,590 @@
           await onSaved(name)
         } catch (e) { setError(e.message) } finally { setBusy(false) }
       }
-      return h('section', { className: 'beer-secret', 'aria-label': label },
-        h('div', { className: 'beer-secret-hd' },
-          h('b', null, label),
+      return h('section', { 'aria-label': label },
+        h('div', { className: 'st-h' },
+          h('h3', null, label),
           h('span', { className: 'beer-chip' + (active ? ' ok' : '') }, active ? '已启用' : enabled ? '待填写凭据' : '未启用'),
           (enabled || !key) && h('button', {
-            className: 'beer-btn', disabled: busy || unavailable, style: { marginLeft: 'auto' },
+            className: 'beer-btn', disabled: busy,
             onClick: () => save(!enabled), 'aria-label': (enabled ? '停用' : '启用') + label,
-          }, unavailable ? '先连接 Home' : enabled ? '停用' : '启用')),
-        h('span', { className: 'beer-muted' }, description),
-        key && h('form', { onSubmit: e => { e.preventDefault(); save(true) } },
-          h('input', {
-            type: 'url', value: base, spellCheck: false, required: true,
-            placeholder: '服务地址 https://…', 'aria-label': label + '地址',
-            onChange: e => { setBase(e.target.value); setError('') },
-          }),
-          (!enabled || dirty) && h('button', {
-            className: 'beer-btn', disabled: busy || !base.trim(), type: 'submit',
-          }, enabled ? '更换地址' : '保存并启用')),
+          }, enabled ? '停用' : '启用')),
+        h('p', { className: 'st-d' }, description),
+        key && h('div', { className: 'st-f' },
+          h('div', { className: 'lb' }, '服务地址'),
+          h('form', { onSubmit: e => { e.preventDefault(); save(true) } },
+            h('input', {
+              type: 'url', value: base, spellCheck: false, required: true,
+              placeholder: 'https://…', 'aria-label': label + '地址',
+              onChange: e => { setBase(e.target.value); setError('') },
+            }),
+            h('button', {
+              className: 'beer-btn' + (enabled ? '' : ' pri'), disabled: busy || !base.trim() || (enabled && !dirty), type: 'submit',
+            }, enabled ? '更换地址' : '保存并启用')),
+          enabled && dirty && h('small', { className: 'st-hint' }, '更换地址后，要为新地址重新填写凭据。')),
         error && h('div', { className: 'beer-err', role: 'alert' }, error),
-        enabled && dirty && h('div', { className: 'beer-muted' }, '更换地址后需另存凭据。'),
-        enabled && !dirty && credentials?.map(([key, title]) => h(SecretRow, {
-          key: key + original, name: key, base: original, label: title, status: settings.secrets[key], onSaved,
-        })))
+        enabled && !dirty && credentials && h(React.Fragment, null,
+          credentials.map(([key, title]) => h(SecretRow, {
+            key: key + original, name: key, base: original, label: title, status: settings.secrets[key], onSaved,
+          })),
+          h('small', { className: 'st-hint' }, '凭据按服务地址保存在这台 Mac 的钥匙串里。')),
+        !key && definition === AUTOMATIONS[0] && h('small', { className: 'st-hint' }, vaultHint(vaultPath)))
+    }
+    const vaultHint = path => '当前资料库：' + path + '。确认其他电脑或程序已停止同一任务后再开启。'
+
+    const managedPath = '/managed/transcriptions'
+    const linkPath = '/managed/links'
+    const taskPath = '/managed/tasks'
+    const summaryPath = '/managed/summaries'
+    function MinutesView({ data, close }) {
+      const diff = data.version === 1 && summaryDiff(data.original, data.summary, data.summaryChanged)
+      const text = value => h('pre', { style: { whiteSpace: 'pre-wrap', maxHeight: 360, overflow: 'auto' } }, value)
+      return h('div', null,
+        h('button', { className: 'beer-btn', onClick: close }, '收起'),
+        data.truncated?.length > 0 && h('p', { className: 'beer-muted' },
+          data.truncated.map(name => ({ original: '原版摘要', summary: '本地摘要', transcript: '文字稿' })[name]).join('、') +
+          '仅预览前 64 KiB，差异仅列预览部分。' + (data.version ? '全文在素材目录里。' : '完成后可以看全文。')),
+        data.version === 1 && h('div', null,
+          h('b', null, '本地摘要 · 清单 v1'), text(data.summary),
+          diff ? h('div', null, h('b', null, '与原版的差异（− 原版，+ 本地）'), text(diff),
+            h('details', null, h('summary', null, '查看原版摘要'), text(data.original))) : h('small', null, '摘要与原版一致')),
+        h('div', null, h('b', null, data.version ? '本地文字稿' : '文字稿'), text(data.transcript)))
     }
 
-    function SettingsOverlay({ onClose, onSaved, vaultPath }) {
+    const essayPath = '/managed/essays'
+
+    function EssayView({ data, close }) { return essayPreview(h, data, close) }
+
+    function ManagedRun({ row, target, reload, open, catalog, automatic }) {
+      const { summary } = catalog
+      const [preview, show] = useState(null)
+      const [playing, play] = useState(false)
+      const meeting = row.operation === 'meeting.minutes'
+      const link = ['article.save', 'link.organize', 'video.transcribe'].includes(row.operation)
+      const digest = row.operation === 'text.summarize'
+      const essay = row.operation === 'research.essay' || row.local?.operation === 'research.essay'
+      const runPath = (essay ? essayPath : link ? linkPath : digest ? summaryPath : managedPath) + '/' + row.id
+      const view = async action => {
+        setBusy('正在处理…')
+        fail('')
+        try {
+          if (action === 'cancel') await api('POST', runPath + '/cancel', {})
+          else if (action === 'retry') await api('POST', runPath + '/retry', { attempt: row.attempt })
+          else if (action === 'essay') show(await api('POST', taskPath + '/essay', { ...target, deliveryId: row.deliveryId }))
+          else if (action === 'minutes') show(await api('POST', taskPath + '/minutes', { ...target, deliveryId: row.deliveryId }))
+          else show(await api('GET', managedPath + '/' + row.id + '/transcript'))
+        } catch (e) { fail(e.message) }
+        finally { await reload(); setBusy('') }
+      }
+      const [error, fail] = useState('')
+      const [busy, setBusy] = useState('')
+      const act = async receive => {
+        setBusy(receive ? '正在存入…' : '正在查询…')
+        fail('')
+        try {
+          if (receive) await api('POST', taskPath + '/receive', { ...target, deliveryId: row.deliveryId })
+          else await api('GET', runPath)
+        } catch (e) { fail(e.message) }
+        finally { await reload(); setBusy('') }
+      }
+      useEffect(() => {
+        if (busy || !row.id) return
+        // 正在处理时按 Home 给的间隔查，处理设备连不上时放慢，恢复后自动接上。
+        const active = ['queued', 'running'].includes(row.status)
+        const slow = ['waiting', 'submission_unknown', 'upload_unknown', 'uploaded'].includes(row.status) ||
+          (row.status === 'failed' && row.reason === 'read_interrupted')
+        if (!active && !slow) return
+        const timer = setTimeout(() => act(false), active && !error ? row.pollAfter * 1000 : 60_000)
+        return () => clearTimeout(timer)
+      }, [row.id, row.status, row.reason, row.pollAfter, busy, error])
+      const summarize = async () => {
+        setBusy('正在提交摘要…')
+        fail('')
+        try {
+          if (row.summary?.retryable) await api('POST', summaryPath + '/' + row.summary.id + '/retry', { attempt: row.summary.attempt })
+          else await api('POST', summaryPath, { path: row.local.path, target: row.target })
+        } catch (e) { fail(e.message) }
+        finally { await reload(); setBusy('') }
+      }
+      // 不能重试的，用同一内容重新提交。去向写在行里，和提交时一样一步完成。
+      const again = resubmission(row, catalog)
+      const resubmit = async () => {
+        setBusy('正在重新提交…')
+        fail('')
+        try {
+          const wish = row.summary && summary?.state === 'ready' ? row.summary.type ?? 'auto' : false
+          const result = link
+            ? await api('POST', linkPath + '/submit', { text: row.url, target: row.target, readImages: !!row.readImages,
+              preferSubtitles: !!row.preferSubtitles, summary: wish })
+            : await api('POST', runPath + '/resubmit', { summary: meeting ? false : wish })
+          if (result.skipped?.length) fail(result.skipped.map(item => item.reason).join('，'))
+        } catch (e) { fail(e.message) }
+        finally { await reload(); setBusy('') }
+      }
+      const canSummarize = summary?.state === 'ready' && row.local?.status === 'acknowledged' && !meeting && !essay && !digest &&
+        (!row.summary || row.summary.received || ['held', 'rejected', 'cancelled', 'failed', 'waiting'].includes(row.summary.status))
+      const conflict = row.local?.status === 'conflict'
+      const placed = row.local?.path?.startsWith('内容库/未知之境/')
+      const canReceive = target?.scope && !row.local && row.delivery === 'pending'
+      const [expanded, expand] = useState(false)
+      const state = taskState(row, automatic)
+      const failed = row.status === 'failed' && row.retryable
+      const stoppable = row.runId && !row.cancelRequestedAt && ['queued', 'running', 'waiting', 'failed'].includes(row.status)
+      const button = (label, onClick, primary) => h('button', { key: label, type: 'button',
+        className: 'beer-btn' + (primary ? ' pri' : ''), disabled: !!busy, onClick }, label)
+      const receive = canReceive && button(row.problem ? '再存一次' : '存进素材库', () => act(true), automatic !== row.target)
+      // 每行只露一个最需要的操作，其余收进「⋯」。
+      const actions = [
+        conflict && row.local?.operation === 'meeting.minutes' && target?.scope && button('查看差异', () => view('minutes')),
+        (row.problem || automatic !== row.target) && receive,
+        link && failed && button('重试', () => view('retry')),
+        essay && failed && button('重试短文', () => view('retry')),
+        !link && !essay && !digest && failed && button(row.step === 'summary' ? '重试摘要' : '重试转写', () => view('retry')),
+        again && row.status !== 'waiting' && button('重新提交', resubmit),
+        canSummarize && row.summary && !row.summary.received && button(row.summary.retryable ? '重试摘要' : '重新生成摘要', summarize),
+        row.local?.path && button(placed ? '打开文章' : '打开素材', () => open(row.local.path)),
+        row.id && row.runId && row.name && (!row.operation || meeting) && !playing && button('播放录音', () => play(true)),
+        !row.problem && automatic === row.target && receive,
+        row.local?.operation === 'research.essay' && !placed && target?.scope && button('查看短文与引用', () => view('essay')),
+        row.local?.operation === 'meeting.minutes' && !conflict && target?.scope && button('查看纪要与差异', () => view('minutes')),
+        meeting && row.step === 'summary' && !row.local && row.status !== 'succeeded' && button('查看文字稿', () => view('transcript')),
+        canSummarize && (!row.summary || row.summary.received) && button(row.summary ? '重新生成摘要' : '生成摘要', summarize),
+        again && row.status === 'waiting' && button('重新提交', resubmit),
+        row.id && !digest && stoppable && button('取消任务', () => view('cancel')),
+      ].filter(Boolean)
+      // 处理中的任务不露出次要操作，只有明确该做的才放到行上。
+      const main = (actions[0]?.key === '重新提交' && row.status === 'waiting') || ['取消任务', '查看文字稿', '生成摘要', '播放录音'].includes(actions[0]?.key) ||
+        (automatic === row.target && actions[0] === receive && !row.problem) ? undefined : actions[0]
+      const sending = again ? '重新提交会发往 ' + again.join('、') : canSummarize && '摘要会发往 ' + summary.uses.join('、')
+      const name = row.url ? row.url.replace(/^https?:\/\/(www\.)?/, '') : row.name || row.title ||
+        row.local?.path?.split('/').at(-2) || '另行交付的内容'
+      const kind = taskKind(row)
+      const wants = row.summary && row.status !== 'succeeded' && !['failed', 'cancelled', 'rejected', 'unsent'].includes(row.status)
+      return h('div', { className: 'tc-task' },
+        h('div', { className: 'tc-row' },
+          h('span', { className: 'ri' }, icon(kind.icon)),
+          h('div', { className: 'm' },
+            h('div', { className: 't', title: row.url || name }, name),
+            h('div', { className: 's' }, [row.url && row.name, kind.label, wants && '完成后生成摘要', state.note,
+              main && (main.key === '重新提交' || (canSummarize && ['重试摘要', '重新生成摘要'].includes(main.key))) && sending].filter(Boolean).join(' · '))),
+          h('span', { className: 'tc-st ' + state.tone, role: 'status' }, h('i'), busy || state.text),
+          h('div', { className: 'a' }, main),
+          h('button', { type: 'button', className: 'tc-more', 'aria-label': '更多：' + name, 'aria-expanded': expanded,
+            onClick: () => expand(!expanded) }, '⋯')),
+        expanded && h('div', { className: 'tc-det' },
+          h('div', null, managedTaskStatus(row), row.summary && ' · 摘要：' + (row.summary.received ? '已写入素材' : transcriptionStatus(row.summary))),
+          h('div', null, [row.id && '请求号 ' + row.id, row.runId && '运行 ' + row.runId,
+            row.deliveryId && '交付 ' + row.deliveryId].filter(Boolean).join(' · ')),
+          h('div', { className: 'beer-rowo' }, actions.filter(action => action !== main)),
+          sending && h('div', null, sending)),
+        playing && h('div', { className: 'tc-view' }, h(AudioPlayer, { path: '/managed/originals/' + row.runId, startAt: 0 }),
+          h('div', { className: 'beer-rowo' }, button('收起播放', () => play(false)))),
+        preview && h('div', { className: 'tc-view' }, h(essay ? EssayView : MinutesView, { data: preview, close: () => show(null) })),
+        error && h('p', { className: 'beer-err', role: 'alert' }, error))
+    }
+
+    const ICONS = {
+      audio: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+      doc: '<path d="M6 3h8l4 4v14H6zM9 11h6M9 15h6"/>',
+      image: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="9.5" r="1.3"/>',
+      video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
+      link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>',
+      pen: '<path d="M4 20l1-4L16 5l3 3L8 19zM13 20h7"/>',
+    }
+    const icon = name => h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round',
+      strokeLinejoin: 'round', 'aria-hidden': true, dangerouslySetInnerHTML: { __html: ICONS[name] } })
+    const TASK_KINDS = {
+      'audio.transcribe': ['audio', '录音'], 'meeting.minutes': ['audio', '会议纪要'], 'video.transcribe': ['video', '视频转写'],
+      'article.save': ['image', '图文'], 'link.organize': ['link', '链接'], 'text.summarize': ['doc', '摘要'], 'research.essay': ['pen', '研究短文'],
+    }
+    function taskKind(row) {
+      const [icon, label] = TASK_KINDS[row.operation ?? row.local?.operation] ?? (row.name ? ['audio', '录音'] : ['doc', '成果'])
+      return { icon, label }
+    }
+
+    function ManagedTasks({ compact, open, refreshKey, catalog, openSettings }) {
+      const [data, show] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, fail] = useState('')
+      const watcher = useRef(null)
+      useEffect(() => {
+        const active = watchCatalog(() => api('GET', taskPath), show)
+        watcher.current = active
+        return () => { watcher.current = null; active.stop() }
+      }, [refreshKey])
+      const reload = () => watcher.current?.refresh()
+      if (!data) return null
+      if (!data.rows) return h('span', { className: 'beer-err' }, '暂时读不到任务')
+      const { rows, automatic, targets, warning, releasePending } = data
+      if (compact) {
+        const next = rows.find(r => r.delivery === 'pending' && !r.local) || rows[0]
+        return next && h('span', null, managedTaskStatus(next) + (rows.length > 1 ? ' 等 ' + rows.length + ' 项' : ''))
+      }
+      const release = async () => {
+        setBusy(true)
+        fail('')
+        try { await setAutomatic(data) } catch (e) { fail(e.message) }
+        finally { await reload(); setBusy(false) }
+      }
+      const unfinished = rows.filter(row => ['run', 'todo', 'bad'].includes(taskState(row, automatic).tone)).length
+      const note = (text, label, onClick) => h('div', { className: 'tc-note', role: 'status' }, h('span', null, text),
+        label && h('button', { className: 'beer-btn', disabled: busy, onClick }, label))
+      return h('section', { 'aria-label': '任务' },
+        h('div', { className: 'tc-hd' },
+          h('h2', null, '任务'),
+          unfinished > 0 && h('span', { className: 'beer-muted' }, unfinished + ' 项未完成'),
+          h('span', { className: 'sp' }),
+          h('button', { className: 'beer-btn ghost', onClick: reload, 'aria-label': '刷新任务' }, '刷新')),
+        warning ? note(warning)
+          : releasePending ? note('「' + releasePending + '」的自动存入还没有完全停用。', '重试停用', release)
+          : !automatic && targets.some(t => t.scope) && note('自动存入没有打开，处理完的成果需要你手动存入。', '去打开', () => openSettings('auto')),
+        error && h('p', { className: 'beer-err', role: 'alert' }, error),
+        h('div', { className: 'beer-card' }, rows.length
+          ? rows.map(row => h(ManagedRun, { key: row.id || row.deliveryId, row, automatic,
+            target: targets.find(t => t.target === row.target), reload, open, catalog }))
+          : h('div', { className: 'tc-empty' }, h('b', null, '还没有任务'), '提交后，进度和成果会出现在这里')))
+    }
+
+    /** 开启时传入目标，停用时不传。 */
+    const setAutomatic = (data, choice) => api('PUT', taskPath + '/automatic', choice
+      ? { target: choice.target, scope: choice.scope, enabled: true } : { enabled: false, grantId: data.grantId })
+
+    // 每个目标只能由一台设备自动写入。
+    function AutomaticPane({ vaultPath, onState }) {
+      const [data, show] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, fail] = useState('')
+      const load = async () => {
+        const next = await api('GET', taskPath)
+        show(next)
+        onState(next.automatic ? 'ok' : next.warning || next.releasePending ? 'todo' : '')
+      }
+      useEffect(() => { load().catch(e => fail(e.message)) }, [])
+      // 刚配对时后台正在打开，隔几秒再看一次。
+      useEffect(() => {
+        if (busy || data?.automatic) return
+        const timer = setTimeout(() => load().catch(() => {}), 5000)
+        return () => clearTimeout(timer)
+      }, [busy, data])
+      const toggle = async choice => {
+        setBusy(true)
+        fail('')
+        try { await setAutomatic(data, choice) } catch (e) { fail(e.message) }
+        finally { await load().catch(e => fail(e.message)); setBusy(false) }
+      }
+      const targets = data?.targets.filter(t => t.scope) ?? []
+      const label = '处理完自动存进素材库'
+      const single = targets.length === 1
+      const sw = choice => h('input', { type: 'checkbox', role: 'switch', className: 'tc-sw', disabled: busy || !!data.releasePending,
+        'aria-label': label + (single ? '' : '：' + choice.target), checked: data.automatic === choice.target,
+        onChange: e => toggle(e.target.checked ? choice : undefined) })
+      return h('section', { 'aria-label': '自动存进素材库' },
+        h('div', { className: 'st-h' }, h('h3', null, label), single && sw(targets[0])),
+        h('p', { className: 'st-d' }, 'Beer 开着时每 30 秒检查一次，新成果直接存进素材库，默认打开。关闭后，每条都要你手动存入。'),
+        data?.warning && h('p', { className: 'beer-err' }, data.warning),
+        data?.releasePending && h('div', { className: 'st-act' }, h('span', null, '「' + data.releasePending + '」还没有完全停用。'),
+          h('button', { className: 'beer-btn', disabled: busy, onClick: () => toggle() }, '重试停用')),
+        !single && targets.map(choice => h('div', { key: choice.scope, className: 'st-h' }, choice.target, sw(choice))),
+        data && !targets.length && !data.warning && h('p', { className: 'beer-muted' }, '管理员还没有给这台设备开通收件目标。'),
+        error && h('div', { className: 'beer-err', role: 'alert' }, error),
+        h('small', { className: 'st-hint' }, vaultHint(vaultPath) + '换设备前，先在原设备关闭。'))
+    }
+
+    // 提交选项记在本机浏览器里，下次沿用。读写失败时用默认值。
+    const submitDefaults = { target: '', summary: true, type: 'auto', subtitles: true, platformSubtitles: true, readImages: false }
+    function readSubmitOptions() {
+      try { return { ...submitDefaults, ...JSON.parse(localStorage.getItem('beer.submit')) } } catch { return submitDefaults }
+    }
+    // 素材页转来的链接，打开任务中心时填进输入框。
+    let handedLinks = ''
+
+    const megabytes = bytes => bytes < 104858 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1048576).toFixed(bytes < 10485760 ? 1 : 0) + ' MB'
+    const extension = name => name.split('.').pop().toLowerCase()
+
+    function SubmitForm({ catalog, draft: { text, edit, files, choose }, busy, setBusy, fail }) {
+      const ready = name => catalog[name]?.state === 'ready' ? catalog[name] : undefined
+      const linkOffers = ['mixed', 'article', 'video'].map(ready).filter(Boolean)
+      const fileOffers = ['transcription', 'minutes'].map(ready).filter(Boolean)
+      const targets = [...new Set([...linkOffers, ...fileOffers].flatMap(o => o.targets))]
+      const [options, setOptions] = useState(readSubmitOptions)
+      const [found, show] = useState(null)
+      const [notice, inform] = useState([])
+      const [over, hover] = useState(false)
+      const picker = useRef(null)
+      const target = targets.includes(options.target) ? options.target : targets[0]
+      const summaryOffer = ready('summary')?.targets.includes(target) ? catalog.summary : undefined
+      // 没有独立摘要时，录音的摘要由会议纪要完成。
+      const audio = [ready('transcription'), ready('minutes')].map(o => o?.targets.includes(target) ? o : undefined)
+      const minutes = !!audio[1] && (!audio[0] || (!summaryOffer && options.summary))
+      const fileOffer = minutes ? audio[1] : audio[0]
+      const set = patch => setOptions(old => {
+        const next = { ...old, ...patch }
+        try { localStorage.setItem('beer.submit', JSON.stringify(next)) } catch { /* 只影响下次默认值 */ }
+        return next
+      })
+      const request = { text, target, readImages: options.readImages, preferSubtitles: options.platformSubtitles }
+      const key = JSON.stringify([request, linkOffers])
+      useEffect(() => {
+        if (!text.trim()) { show(null); return }
+        let active = true
+        const timer = setTimeout(async () => {
+          try {
+            const result = await api('POST', linkPath + '/inspect', request)
+            if (active) show({ ...result, key })
+          } catch (e) { if (active) show({ key, items: [], duplicates: 0, error: e.message }) }
+        }, 200)
+        return () => { active = false; clearTimeout(timer) }
+      }, [key])
+      const known = found?.key === key
+      const links = found && known ? found.items.filter(item => item.operation) : []
+      const summaryUses = options.summary && summaryOffer ? summaryOffer.uses : []
+      const linkUses = [...new Set([...links.flatMap(item => item.uses), ...(links.length ? summaryUses : [])])]
+      const fileUses = [...new Set([...(files.length ? fileOffer?.uses ?? [] : []), ...(files.length && !minutes ? summaryUses : [])])]
+      const uses = [...new Set([...linkUses, ...fileUses])]
+      const wish = options.summary && summaryOffer ? options.type : false
+
+      const add = list => {
+        const problems = []
+        const good = [...list].filter(file => {
+          const reason = !fileOffer ? 'Home 还没有开通录音转写' : !fileOffer.formats.includes(extension(file.name)) ? '格式不支持'
+            : !file.size ? '文件是空的' : file.size > fileOffer.maxBytes ? '超过 ' + megabytes(fileOffer.maxBytes) : ''
+          if (reason) problems.push(file.name + '：' + reason)
+          return !reason
+        })
+        choose(old => [...old, ...good.filter(file => !old.some(o => o.name === file.name && o.size === file.size && o.lastModified === file.lastModified))])
+        inform(problems)
+      }
+      const drop = e => {
+        e.preventDefault()
+        hover(false)
+        if (busy) return
+        if (e.dataTransfer.files.length) add(e.dataTransfer.files)
+        else edit(old => [old, e.dataTransfer.getData('text')].filter(Boolean).join('\n'))
+      }
+      const upload = async file => {
+        const query = new URLSearchParams({ target, subtitles: String(options.subtitles), operation: minutes ? 'meeting.minutes' : 'audio.transcribe' })
+        if (wish && !minutes) query.set('summary', wish)
+        const response = await fetch(API + managedPath + '/plan?' + query, {
+          method: 'POST', credentials: 'same-origin', body: file,
+          headers: { ...scopedHeaders(), 'content-type': 'application/octet-stream', 'x-beer-filename': encodeURIComponent(file.name) },
+        })
+        const body = await response.json()
+        if (!response.ok) throw Error(body.error?.message || '提交失败')
+        return body
+      }
+      const submit = async () => {
+        const problems = []
+        fail('')
+        inform([])
+        setBusy('正在提交…')
+        try {
+          if (links.length) {
+            try {
+              const result = await api('POST', linkPath + '/submit', { ...request, summary: wish })
+              // 没提交的留在输入框里，方便改完再交。
+              edit(result.skipped.map(item => item.url).join('\n'))
+              problems.push(...result.skipped.map(item => item.url + '：' + item.reason))
+            } catch (e) { problems.push(e.message) }
+          }
+          for (const file of files) {
+            try {
+              await upload(file)
+              choose(old => old.filter(f => f !== file))
+            } catch (e) { problems.push(file.name + '：' + e.message) }
+          }
+        } finally {
+          inform(problems)
+          setBusy('')
+        }
+      }
+      const check = (label, name) => h('label', null, h('input', { type: 'checkbox', checked: options[name], disabled: !!busy,
+        onChange: e => set({ [name]: e.target.checked }) }), ' ' + label)
+      const count = links.length + files.length
+      const videos = links.some(item => item.operation === 'video.transcribe')
+      const formats = fileOffer?.formats.map(f => '.' + f).join(',')
+      const list = known && (found.items.length > 0 || found.error)
+      const opts = [
+        (summaryOffer || (audio[0] && audio[1])) && check('生成摘要', 'summary'),
+        options.summary && summaryOffer && h('select', { value: options.type, disabled: !!busy, 'aria-label': '摘要类型', onChange: e => set({ type: e.target.value }) },
+          h('option', { value: 'auto' }, '自动判断类型'), summaryOffer.types.map(type => h('option', { key: type, value: type }, type))),
+        files.length > 0 && check('字幕文件', 'subtitles'),
+        videos && check('优先用平台字幕', 'platformSubtitles'),
+        ready('article')?.vision && links.some(item => item.operation !== 'video.transcribe') && check('识别图片文字', 'readImages'),
+        targets.length > 1 && h('label', null, '存到 ', h('select', { value: target, disabled: !!busy, 'aria-label': '收件目标',
+          onChange: e => set({ target: e.target.value }) }, targets.map(value => h('option', { key: value, value }, value)))),
+      ]
+      const choices = h('div', { className: 'tc-opts' }, ...opts)
+      return h('div', { className: 'tc-form' },
+        h('div', { className: 'tc-box' + (over ? ' over' : ''),
+          onDragOver: e => { e.preventDefault(); hover(true) }, onDragLeave: () => hover(false), onDrop: drop },
+        h('textarea', { 'aria-label': '链接或分享文字', value: text, disabled: !!busy, spellCheck: false,
+          placeholder: [linkOffers.length && '粘贴链接或整段分享文字', fileOffers.length && '把录音、视频文件拖进来'].filter(Boolean).join('，也可以'),
+          onChange: e => edit(e.target.value) }),
+        h('div', { className: 'tc-bar' },
+          fileOffers.length > 0 && h('button', { type: 'button', className: 'beer-btn', disabled: !!busy, onClick: () => picker.current.click() }, icon('audio'), '选择文件'),
+          h('input', { ref: picker, type: 'file', multiple: true, hidden: true, accept: formats, 'aria-label': '选择录音或视频',
+            onChange: e => { add(e.target.files); e.target.value = '' } }),
+          known && !list ? '没有找到链接' : !count && fileOffer && h('span', { title: '支持 ' + fileOffer.formats.join('、') },
+            '录音、视频文件最大 ' + megabytes(fileOffer.maxBytes)))),
+        (list || files.length > 0) && h('ul', { className: 'tc-items', 'aria-label': '识别结果' },
+          list && found.error && h('li', { className: 'no' }, h('span', null, found.error)),
+          list && found.items.map(item => h('li', { key: item.url, className: item.reason ? 'no' : undefined },
+            icon(item.operation === 'video.transcribe' ? 'video' : 'link'),
+            h('span', { title: item.url }, [item.name, item.reason || linkActions[item.operation], item.url].filter(Boolean).join(' · ')))),
+          list && found.duplicates > 0 && h('li', null, '已去掉 ' + found.duplicates + ' 条重复链接'),
+          files.map(file => h('li', { key: file.name + file.size + file.lastModified }, icon('audio'),
+            h('span', { title: file.name }, file.name + ' · ' + megabytes(file.size)),
+            h('button', { type: 'button', className: 'beer-linkbtn', disabled: !!busy, 'aria-label': '移除 ' + file.name,
+              onClick: () => choose(files.filter(f => f !== file)) }, '移除')))),
+        count > 0 && choices,
+        h('div', { className: 'tc-foot' },
+          count ? h('span', { className: 'beer-muted' }, '提交后内容会发往：' + uses.join('、') + '。原件保留在 Home，直到手动移除。') : choices,
+          h('button', { type: 'button', className: 'beer-btn pri', disabled: !!busy || !count || (!!text.trim() && !known), onClick: submit },
+            count > 1 ? '提交 ' + count + ' 项' : '提交')),
+        notice.length > 0 && h('div', { className: 'beer-err', role: 'alert', style: { whiteSpace: 'pre-wrap' } }, notice.join('\n')))
+    }
+    const linkActions = { 'link.organize': '保存图文，有视频时转写', 'article.save': '保存图文', 'video.transcribe': '转写视频' }
+
+    const phases = { reading: '正在读取', uploading: '正在上传', submitting: '正在提交' }
+    function UploadProgress({ uploads }) {
+      return uploads.map(({ id, name, phase, sent, total }) => {
+        const percent = total ? Math.min(100, Math.floor(sent / total * 100)) : 0
+        return h('div', { key: id, className: 'tc-part beer-rowo' },
+          h('span', { role: 'status' }, name + ' · ' + (phases[phase] ?? '') + (total && phase !== 'submitting' ? ' ' + percent + '%' : '')),
+          total > 0 && phase !== 'submitting' && h('progress', { value: percent, max: 100, 'aria-label': name + ' 进度' }))
+      })
+    }
+
+    function CatalogCard({ catalog, refresh, open, openSettings, stamp, children }) {
+      const status = catalogStatus(catalog)
+      const [uploads, progress] = useState([])
+      const [refreshKey, refreshTasks] = useState(0)
+      // 草稿放在这一层，Home 短暂断开时表单收起也不会丢。
+      const [text, edit] = useState(() => { const links = handedLinks; handedLinks = ''; return links })
+      const [files, choose] = useState([])
+      const wasBusy = useRef(false)
+      const [busy, setBusy] = useState('')
+      const [error, fail] = useState('')
+      useEffect(() => {
+        if (wasBusy.current && !busy) refreshTasks(key => key + 1)
+        wasBusy.current = !!busy
+        if (!status) return
+        let active = true, timer
+        const read = async () => {
+          try {
+            if (!document.hidden) {
+              const { uploads } = await api('GET', managedPath)
+              if (!active) return
+              progress(uploads)
+            }
+          } catch (e) { if (active && !busy) fail(e.message) }
+          if (active) timer = setTimeout(read, busy ? 1000 : 3000)
+        }
+        read()
+        return () => { active = false; clearTimeout(timer) }
+      }, [status, busy])
+      if (!status) return null
+      const submittable = ['article', 'mixed', 'video', 'transcription', 'minutes'].some(name => catalog[name]?.state === 'ready')
+      return h('div', { className: 'tc' },
+        h('section', { 'aria-label': '新建任务' },
+          h('div', { className: 'tc-hd' },
+            h('h2', null, '新建任务'),
+            h('span', { className: 'sp' }),
+            h('span', { className: 'tc-link', role: 'status', title: status },
+              h('i', { className: 'tc-dot' + (submittable ? ' ok' : '') }), submittable ? 'Home 已连接' : status),
+            h('button', { className: 'beer-btn ghost', onClick: refresh, title: '重新读取可用操作', 'aria-label': '刷新目录' }, '刷新')),
+          h('div', { className: 'beer-card' },
+            submittable ? h(SubmitForm, { catalog, draft: { text, edit, files, choose }, busy, setBusy, fail })
+              : h('div', { className: 'tc-empty' }, h('b', null, '现在不能提交'), status,
+                h('div', { className: 'beer-rowo' }, h('button', { className: 'beer-btn', onClick: () => openSettings('home') }, '查看 Home 设置'))),
+            h(UploadProgress, { uploads }),
+            busy && !uploads.length && h('div', { className: 'tc-part', role: 'status' }, busy),
+            error && h('div', { className: 'tc-part' }, h('div', { className: 'beer-err', role: 'alert' }, error)))),
+        h(ManagedTasks, { refreshKey: refreshKey + ':' + stamp, open, openSettings, catalog }),
+        children)
+    }
+
+    function ManagedHome({ initial, onManaged, onState }) {
+      const [link, setLink] = useState(initial)
+      const [base, setBase] = useState(initial.base || '')
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const [polling, setPolling] = useState(false)
+      const waiting = link.state === 'pending'
+      const saved = !!link.deviceId
+      const verified = link.state === 'paired' && !error
+      const send = async action => {
+        if (busy) return
+        setBusy(true)
+        setError('')
+        try {
+          const result = await api('POST', '/settings/managed/' + action, action === 'start' ? { base: base.trim() } : link)
+          setLink(result)
+          if (action === 'poll' && result.state === 'pending') setPolling(true)
+          else setPolling(false)
+          if (action === 'forget') setBase('')
+          if (action === 'forget' || result.state === 'paired') onManaged({ reset: action !== 'check' })
+        } catch (e) {
+          setError(e.message)
+          setPolling(false)
+          if (action === 'poll') setLink({ state: 'unset' })
+          if (action === 'check') {
+            setLink({ ...link, state: 'saved' })
+            onManaged({ reset: false })
+          }
+        } finally { setBusy(false) }
+      }
+      useEffect(() => {
+        if (busy || error) return
+        if (waiting && polling) {
+          const timer = setTimeout(() => send('poll'), link.retryAfter * 1000)
+          return () => clearTimeout(timer)
+        }
+        if (saved) {
+          const timer = setTimeout(() => send('check'), verified ? 60_000 : 0)
+          return () => clearTimeout(timer)
+        }
+      }, [busy, link, polling, error])
+      const button = (text, action) => h('button', {
+        className: 'beer-btn', disabled: busy, onClick: () => send(action),
+      }, text)
+      const labels = { unset: '未配对', denied: '申请已被拒绝', expired: '申请已过期', pending: '等待批准', saved: '待核验', paired: '身份已核验' }
+      const tone = verified ? 'ok' : link.state === 'unset' && !error ? '' : 'todo'
+      useEffect(() => onState(tone), [tone])
+      const facts = rows => h('dl', { className: 'st-kv' }, rows.map(([name, value]) =>
+        h(React.Fragment, { key: name }, h('dt', null, name), h('dd', null, value))))
+      return h('section', { 'aria-label': '托管 Home' },
+        h('div', { className: 'st-h' },
+          h('h3', null, '托管 Home'),
+          h('span', { role: 'status', className: 'beer-chip' + (verified ? ' ok' : '') }, error ? '已暂停' : labels[link.state])),
+        h('p', { className: 'st-d' }, '转写录音、保存链接都靠它处理。配对批准一次，全部功能和历史记录就能用，直到管理员撤销。处理完默认自动存进素材库，可以在设置里关闭。'),
+        !waiting && !saved && h('div', { className: 'st-f' },
+          h('div', { className: 'lb' }, 'Home 地址'),
+          h('form', { onSubmit: e => { e.preventDefault(); send('start') } },
+            h('input', {
+              type: 'url', value: base, required: true, spellCheck: false, autoComplete: 'off', disabled: busy,
+              placeholder: 'https://…', 'aria-label': '托管 Home 地址', onChange: e => setBase(e.target.value),
+            }),
+            h('button', { type: 'submit', className: 'beer-btn pri', disabled: busy || !base.trim() }, '申请配对'))),
+        waiting && h(React.Fragment, null,
+          h('div', { className: 'beer-muted' }, '核对码'),
+          h('p', { className: 'st-code' }, link.checkCode),
+          facts([['地址', link.base], ['Home 实例', link.homeId]]),
+          h('small', { className: 'st-hint' }, '请管理员在已核实的 Home 管理台 /manage/pairings 核对实例、来源、设备 Beer 和核对码。申请 5 分钟内有效。'),
+          h('div', { className: 'st-act' }, polling ? h('span', { className: 'beer-muted', role: 'status' }, '正在等待批准…')
+            : h('button', { className: 'beer-btn pri', disabled: busy, onClick: () => send('poll') }, '已核对，等待批准'), button('取消申请', 'forget'))),
+        saved && h(React.Fragment, null,
+          facts([['地址', link.base], ['Home 实例', link.homeId], ['设备编号', link.deviceId],
+            ...(verified ? [['获准目标', link.targets.join('、') || '无']] : [])]),
+          h('div', { className: 'st-act' }, button('重新核验', 'check'), button('断开本机', 'forget')),
+          h('small', { className: 'st-hint' }, '要更换地址，先请管理员在 /manage/pairings 按设备编号撤销，再断开本机，然后填写新地址重新配对。')),
+        error && h('div', { className: 'beer-err', role: 'alert' }, error))
+    }
+
+    function SettingsOverlay({ section, onClose, onSaved, vaultPath, onManaged }) {
+      const [current, select] = useState(section)
+      const [tones, setTones] = useState({})
+      const toneOf = name => tone => setTones(old => old[name] === tone ? old : { ...old, [name]: tone })
       const [settings, setSettings] = useState(null) // null = 加载中；{ config, secrets } 或 { error }
       const load = useCallback(async () => {
         try { setSettings(await api('GET', '/settings')) } catch (e) { setSettings({ error: e.message || '读取设置失败' }) }
@@ -4451,28 +5112,36 @@
         key: definition[0] + (settings.config[definition[2]] ?? ''),
         definition, settings, onSaved: saved, vaultPath,
       })
+      const tone = ([name]) => settings.capabilities[name] ? 'ok' : settings.enabled[name] ? 'todo' : ''
+      const groups = !settings?.config ? [] : [
+        ['连接', [
+          settings.managed && ['home', '托管 Home', tones.home, h(ManagedHome, { initial: settings.managed, onManaged, onState: toneOf('home') })],
+          ...SERVICES.map(item => [item[0], item[1], tone(item), row(item)]),
+        ].filter(Boolean)],
+        ...(vaultPath ? [['当前资料库', [
+          ...(tones.home === 'ok' || (tones.home !== '' && settings.managed?.deviceId) ? [['auto', '自动存进素材库', tones.auto, h(AutomaticPane, { vaultPath, onState: toneOf('auto') })]] : []),
+          ...AUTOMATIONS.map(item => [item[0], item[1], tone(item), row(item)]),
+        ]]] : []),
+      ]
+      const items = groups.flatMap(([, list]) => list)
+      const active = items.some(([name]) => name === current) ? current : items[0]?.[0]
       return h('div', {
         className: 'beer-overlay', 'data-dsh-no-drag': '',
         onKeyDown: e => { if (e.key === 'Escape') { e.preventDefault(); onClose() } },
         onClick: e => { if (e.target === e.currentTarget) onClose() },
       },
-      h('div', { className: 'beer-modal', role: 'dialog', 'aria-label': 'Beer 设置' },
+      h('div', { className: 'beer-modal st-modal', role: 'dialog', 'aria-label': 'Beer 设置' },
         h('div', { className: 'beer-searchhd' },
-          h('b', { style: { flex: 1 } }, '设置'),
+          h('b', { style: { flex: 1, fontSize: 15 } }, '设置'),
           h('button', { className: 'beer-btn ghost', onClick: onClose, 'aria-label': '关闭设置', autoFocus: true }, '✕')),
-        h('div', { className: 'beer-set' },
-          settings?.error && h('div', { className: 'beer-err', role: 'alert' }, settings.error),
-          settings?.config
-            ? h(React.Fragment, null,
-              h('h3', null, '可选连接 · 本机凭据按地址保存在 macOS 钥匙串'),
-              SERVICES.map(row),
-              h('span', { className: 'beer-muted' }, '录音缓存上限 ' + settings.config.audioCacheLimitGB + ' GB'),
-              vaultPath && h(React.Fragment, null,
-                h('h3', null, '当前资料库的自动任务'),
-                h('div', { className: 'beer-muted', style: { overflowWrap: 'anywhere' } }, vaultPath),
-                h('div', { className: 'beer-muted' }, '仅在确认其他设备或程序已停止同一任务后启用。'),
-                AUTOMATIONS.map(row)))
-            : !settings?.error && h('div', { className: 'beer-muted' }, '加载中…'))))
+        items.length > 0 ? h('div', { className: 'st' },
+          h('nav', { className: 'st-nav', 'aria-label': '设置项目' }, groups.map(([title, list]) => h(React.Fragment, { key: title },
+            h('h4', null, title), list.map(([name, label, dot]) => h('button', { key: name, type: 'button',
+              'aria-current': name === active, onClick: () => select(name) }, h('span', null, label), h('i', { className: dot })))))),
+          // 各项一直挂着，切换时不丢正在填写的内容，也不中断配对。
+          h('div', { className: 'st-main' }, items.map(([name, , , pane]) => h('div', { key: name, hidden: name !== active }, pane))))
+          : h('div', { className: 'st-main' }, settings?.error ? h('div', { className: 'beer-err', role: 'alert' }, settings.error)
+            : h('div', { className: 'beer-muted' }, '加载中…'))))
     }
 
     // 顶栏 opencode go 限额：GET /api/beer/quota，5 分钟刷新一次，点一下立即重查。
@@ -4500,29 +5169,12 @@
       }
       const title = 'opencode go 套餐（点击刷新）\n' + quota.limits.map(l =>
         `${l.label}：已用 ${l.percent}%${l.state === 'exhausted' ? '（已用完）' : ''}，${formatReset(l.resetsAt)}`).join('\n')
+      // 窄窗口只显示用得最多的那一项（peak），其余在悬停说明里
+      const peak = quota.limits.reduce((max, l) => (l.percent > max.percent ? l : max), quota.limits[0])
       return h('button', { className: 'beer-quota', onClick: load, title },
         'Go 限额',
-        quota.limits.map((l, i) => h('span', { key: l.window, className: l.state === 'exhausted' ? 'full' : undefined },
-          (i ? '· ' : '') + (QUOTA_SHORT[l.window] ?? l.label) + ' ', h('b', null, l.percent + '%'))))
-    }
-
-    // ---- 录音分页：拖入上传、五步进度、取回并写入素材、展开摘要 ----
-
-    const REC_POLL_MS = 5000
-    const MACHINE_REFRESH_MS = 30 * 1000
-    const MACHINE_NAMES = [['mac_mini', 'Mac mini'], ['windows', 'Windows'], ['nas', 'NAS']]
-    const REC_STATUS = { processing: '处理中', ready: '待取回', stored: '已入库', failed: '失败' }
-    const STEP_MARK = { done: '✓', running: '…', failed: '✕', pending: '○' }
-    const SUMMARY_TYPES = ['会议', '口述灵感', '课程讲座', '视频', '图文']
-    // 录音分页能直接提交的链接（#34、#64）：由服务端按平台清单（家里的 GET /links/platforms）判断，
-    // 这里只取出分享文字里的链接、显示清单里的平台名。
-
-    function hasLink(raw) {
-      return /https?:\/\/\S/i.test(String(raw ?? ''))
-    }
-
-    function recTitle(rec) {
-      return rec?.title || rec?.filename || rec?.id || ''
+        quota.limits.map((l, i) => h('span', { key: l.window, className: (l === peak ? 'peak' : '') + (l.state === 'exhausted' ? ' full' : '') },
+          i > 0 && h('i', null, '· '), (QUOTA_SHORT[l.window] ?? l.label) + ' ', h('b', null, l.percent + '%'))))
     }
 
     /** 视频原链接加上起始秒数：B 站和 YouTube 都认 t=<秒>。 */
@@ -4536,474 +5188,114 @@
       } catch { return url }
     }
 
-    function formatBytes(bytes) {
-      if (!Number.isFinite(bytes) || bytes <= 0) return ''
-      if (bytes < 1024) return bytes + ' B'
-      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-      return (bytes / 1024 / 1024).toFixed(1) + ' MB'
-    }
-
-    // 用 XHR 才有上传进度；multipart 字段名和家里服务一致（file）。
-    function uploadOne(file, onProgress) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
-        xhr.open('POST', API + '/recordings')
-        if (scope) xhr.setRequestHeader('x-beer-vault', scope)
-        xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
-        xhr.onloadend = () => wrote('/recordings')
-        xhr.onload = () => {
-          let data = {}
-          try { data = JSON.parse(xhr.responseText) } catch {}
-          if (xhr.status >= 200 && xhr.status < 300) return resolve(data)
-          const err = new Error(data?.error?.message || data?.detail || `上传失败（${xhr.status}）`)
-          err.status = xhr.status
-          err.code = data?.error?.code || data?.error_code
-          reject(err)
-        }
-        xhr.onerror = () => {
-          const err = new Error('家里暂时连不上，没有排队，请稍后重试')
-          err.code = 'home_unreachable'
-          reject(err)
-        }
-        const form = new FormData()
-        form.append('file', file, file.name)
-        xhr.send(form)
-      })
-    }
-
-    // 顶栏：家里三台机器的在线状态，30 秒刷新一次。
-    function MachinePill() {
-      const [state, setState] = useState(null)
-      const load = useCallback(async () => {
-        try { setState(await api('GET', '/machines')) } catch (e) { setState({ online: false, error: e.message }) }
-      }, [])
-      useEffect(() => {
-        load()
-        const timer = setInterval(load, MACHINE_REFRESH_MS)
-        return () => clearInterval(timer)
-      }, [load])
-      if (!state) return h('span', { className: 'beer-machines' }, '家里 查询中…')
-      if (!state.online || !state.machines) {
-        return h('button', { className: 'beer-machines bad', onClick: load, title: (state.error || '家里暂时连不上') + '（点击重试）' }, '家里暂时连不上')
-      }
-      return h('button', { className: 'beer-machines', onClick: load, title: '家里三台机器（点击刷新）' },
-        MACHINE_NAMES.map(([key, label]) => h('span', { key, className: 'beer-machine' + (state.machines[key]?.online ? ' on' : '') }, h('i'), label)))
-    }
-
-    const recordsOf = data => (data ? (Array.isArray(data.recordings) ? data.recordings : []) : null)
-
-    function RecordingsView({ vaultPath, syncNow, entryPaths, playRequest, onPlayHandled }) {
-      const [records, setRecords] = useState(() => recordsOf(cachedPage('/recordings'))) // null = 加载中
-      const [uploads, setUploads] = useState([])
-      const [dragging, setDragging] = useState(false)
-      const [error, setError] = useState('')
-      const [notice, setNotice] = useState('')
-      const [syncing, setSyncing] = useState(false)
-      const [retrying, setRetrying] = useState('')
-      const [deleting, setDeleting] = useState('')
-      const [resummarizing, setResummarizing] = useState('')
-      const [draftTypes, setDraftTypes] = useState({}) // 录音编号 → 用户选中的类型（还没重新总结）
-      const [opened, setOpened] = useState({}) // 录音编号 → { loading, transcript, error }
-      const [playing, setPlaying] = useState(null) // { id, title, startAt, nonce }
-      const [videoLink, setVideoLink] = useState('')
-      // 「用平台字幕」（#67）：默认不勾，视频走本地转录；勾上才用平台字幕，没有字幕会自动改走本地转录。
-      const [usePlatformSubtitles, setUsePlatformSubtitles] = useState(false)
-      const [submittingLink, setSubmittingLink] = useState(false)
-      const [platformNames, setPlatformNames] = useState('') // 平台清单里的中文名，「、」连起来；读不到时为空
-      const inputRef = useRef(null)
-      const seeked = useRef(false)
-      const handledRequest = useRef(null)
-
-      useEffect(() => {
-        let alive = true
-        api('GET', '/links/platforms')
-          .then(body => { if (alive) setPlatformNames((body?.platforms ?? []).map(p => p?.name).filter(Boolean).join('、')) })
-          .catch(() => {})
-        return () => { alive = false }
-      }, [])
-
-      useEffect(() => { seeked.current = false }, [playing])
-
-      // 搜索命中文字稿时，从素材条目的 index.md 里读「录音编号:」，再让播放器跳到 playAt。
-      const playFromEntry = useCallback(async request => {
+    // 历史来自已单独授权的设备，只在用户打开时读取，不放进跨分页缓存。
+    /** 分段读取，长录音不用等整份下载。出错时再问一次原因。 */
+    function AudioPlayer({ path, startAt }) {
+      const [error, fail] = useState('')
+      const src = API + path + (scope ? '?beerVault=' + encodeURIComponent(scope) : '')
+      const explain = async () => {
+        fail('正在核对原因…')
         try {
-          const path = String(request?.path ?? '')
-          const slash = path.lastIndexOf('/')
-          const folder = slash < 0 ? '' : path.slice(0, slash)
-          const note = await api('GET', '/library/file?path=' + encodeURIComponent(folder + '/index.md'))
-          const content = note?.content ?? ''
-          // 视频条目没有音频（不存 NAS）：到原链接从这一秒开始看
-          if (/^类型:[ \t]*视频[ \t]*\r?$/m.test(content)) {
-            const src = /^来源:[ \t]*(https?:\/\/\S+?)[ \t]*\r?$/m.exec(content)
-            if (!src) { setError('这条视频素材里没有原链接'); return }
-            window.open(videoLinkAt(src[1], request?.playAt), '_blank')
-            setError('')
-            return
-          }
-          const m = /^录音编号:[ \t]*(.+?)[ \t]*\r?$/m.exec(content)
-          if (!m) { setError('这条文字稿对应的素材条目里没有录音编号，找不到可播放的音频'); return }
-          setPlaying({
-            id: m[1],
-            title: folder.split('/').pop() || m[1],
-            startAt: Number(request?.playAt) || 0,
-            nonce: Date.now(),
-          })
-          setError('')
-        } catch (e) {
-          setError(e.message || '没能找到这条录音的音频')
-        }
-      }, [])
-
-      useEffect(() => {
-        if (!playRequest || handledRequest.current === playRequest.nonce) return
-        handledRequest.current = playRequest.nonce
-        playFromEntry(playRequest)
-        onPlayHandled?.()
-      }, [playRequest, playFromEntry, onPlayHandled])
-
-      const load = useCallback(async () => {
-        try {
-          setRecords(recordsOf(await getPage('/recordings')))
-          setError('')
-        } catch (e) { setError(e.message) }
-      }, [])
-      useEffect(() => {
-        load()
-        const timer = setInterval(load, REC_POLL_MS)
-        return () => clearInterval(timer)
-      }, [load])
-
-      const updateUpload = (key, patch) => setUploads(prev => prev.map(u => (u.key === key ? { ...u, ...patch } : u)))
-
-      const uploadFiles = async fileList => {
-        const files = Array.from(fileList ?? [])
-        if (!files.length) return
-        setError('')
-        setNotice('')
-        const queued = files.map((file, i) => ({
-          file,
-          key: `${Date.now()}-${i}-${file.name}`,
-          name: file.name,
-          size: file.size,
-          progress: 0,
-          status: 'uploading',
-          error: '',
-        }))
-        setUploads(prev => [...queued.map(({ file, ...rest }) => rest), ...prev].slice(0, 20))
-        for (const item of queued) {
-          try {
-            await uploadOne(item.file, fraction => updateUpload(item.key, { progress: fraction }))
-            updateUpload(item.key, { status: 'done', progress: 1 })
-          } catch (e) {
-            const message = e.code === 'home_unreachable' ? '家里暂时连不上，没有排队，请稍后重试' : e.message
-            updateUpload(item.key, { status: 'error', error: message })
-            if (e.code === 'home_unreachable') setError(message)
-          }
-        }
-        load()
+          const response = await fetch(src, { credentials: 'same-origin', headers: { range: 'bytes=0-0' } })
+          fail(response.ok ? '浏览器无法播放这个录音格式' : (await response.json()).error?.message || '暂时无法播放')
+        } catch { fail('暂时无法播放，请检查网络后再试') }
       }
-
-      // 链接（#34、#64）：交给家里转写，进度在下面的列表里；和对话里「整理到素材栏」走同一个接口。
-      // 可以粘整段分享文字（小红书「复制链接」），服务端取出第一个链接；清单以外的链接这里不收（platformOnly）。
-      const submitVideoLink = async () => {
-        const url = videoLink.trim()
-        if (!url || submittingLink) return
-        if (!hasLink(url)) {
-          setError('没找到链接：粘贴 http(s) 开头的链接，或者整段分享文字')
-          return
-        }
-        setSubmittingLink(true)
-        setError('')
-        setNotice('')
-        try {
-          await api('POST', '/materials/import/url', { url, prefer: usePlatformSubtitles ? 'platform' : 'asr', platformOnly: true })
-          setVideoLink('')
-          setNotice('已交给家里，完成后取回就会在素材栏出现「视频」条目（小红书图文笔记、公众号文章、X 图文帖和长文是「图文」条目）')
-          await load()
-        } catch (e) {
-          setError(e.code === 'home_unreachable' ? '家里暂时连不上，链接没有提交，请稍后重试' : e.message)
-        } finally { setSubmittingLink(false) }
-      }
-
-      const runSync = async () => {
-        if (syncing) return
-        setSyncing(true)
-        setError('')
-        setNotice('')
-        try {
-          const result = await syncNow(vaultPath)
-          const count = result?.imported?.length ?? 0
-          const pending = (result?.skipped ?? []).filter(item => item.reason)
-          const confirmed = (result?.skipped?.length ?? 0) - pending.length
-          const messages = []
-          if (count) messages.push(`已取回 ${count} 条素材`)
-          if (confirmed) messages.push(`已补确认 ${confirmed} 条`)
-          if (pending.length) {
-            const { id, missing, reason } = pending[0]
-            const hints = {
-              source: '来源信息不一致或无法核实，请检查 Home 返回的原链接',
-              manifest: '原图清单不完整，请检查 Home 的采集结果',
-              pending: '已有写入任务，请稍后重试',
-              duplicate: '库里有多个相同编号，请核对素材条目',
-            }
-            const hint = hints[missing] ?? `请核对 ${missing ?? reason} 后重试`
-            messages.push(`${pending.length} 条尚未确认入库。编号 ${id}，${hint}`)
-          }
-          setNotice(messages.join('。') || '没有新的录音需要取回')
-          await load()
-        } catch (e) { setError(e.message) } finally { setSyncing(false) }
-      }
-
-      const retry = async id => {
-        setRetrying(id)
-        try { await api('POST', `/recordings/${encodeURIComponent(id)}/retry`); await load() }
-        catch (e) { setError(e.message) } finally { setRetrying('') }
-      }
-
-      // 失败和已完成的录音都能删（#30、#75），还在处理的不能删。家里只删记录，NAS 上的原件留着；
-      // 已经取回的，对应素材条目一起移到回收站，删错了可以从回收站恢复。
-      const removeRecord = async rec => {
-        if (deleting) return
-        const name = recTitle(rec)
-        const linked = rec.kind === 'video' || rec.kind === 'note'
-        const what = rec.status === 'failed' ? `失败的${linked ? (rec.kind === 'note' ? '图文' : '视频') + '任务' : '录音'}` : (linked ? (rec.kind === 'note' ? '图文' : '视频') : '录音')
-        const entry = entryPaths?.[rec.id]
-        const lines = [`删除${what}「${name}」？`, '']
-        lines.push(entry
-          ? `· 素材条目「${entry.split('/').pop()}」会一起移到回收站，可以恢复`
-          : '· 已经写进素材栏的话，对应素材条目会一起移到回收站，可以恢复')
-        if (!linked) lines.push(rec.original_path ? `· 原件仍保留在 NAS 上：${rec.original_path}` : '· 原件仍保留在 NAS 上')
-        if (!window.confirm(lines.join('\n'))) return
-        setDeleting(rec.id)
-        setError('')
-        setNotice('')
-        try {
-          const res = await api('DELETE', `/recordings/${encodeURIComponent(rec.id)}`)
-          setRecords(prev => (prev ?? []).filter(r => r.id !== rec.id))
-          setPlaying(prev => (prev?.id === rec.id ? null : prev))
-          const parts = [`已删除「${name}」`]
-          if (res?.trashed?.length) parts.push('素材条目已移到回收站')
-          if (!linked) parts.push('原件仍在 NAS 上')
-          setNotice(parts.join('，'))
-          await load()
-        } catch (e) {
-          setError(e.code === 'home_unreachable' ? '家里暂时连不上，没有删除，请稍后重试'
-            : e.code === 'STILL_RUNNING' ? '这条还在处理，等它完成或失败后再删' : e.message)
-        } finally { setDeleting('') }
-      }
-
-      // 按选中的类型重做摘要：只换摘要和类型，文字稿、srt 不动。
-      const resummarize = async (rec, type) => {
-        if (resummarizing) return
-        setResummarizing(rec.id)
-        setError('')
-        setNotice('')
-        try {
-          const data = await api('POST', `/recordings/${encodeURIComponent(rec.id)}/summarize`, { type })
-          setDraftTypes(prev => ({ ...prev, [rec.id]: data.summary_type ?? type }))
-          setOpened(prev => ({
-            ...prev,
-            [rec.id]: {
-              loading: false,
-              transcript: { ...(prev[rec.id]?.transcript ?? {}), summary: data.summary, summary_type: data.summary_type },
-            },
-          }))
-          setNotice(`已按「${type}」重新总结，文字稿没有改动`)
-          await load()
-        } catch (e) { setError(e.message) } finally { setResummarizing('') }
-      }
-
-      const toggleSummary = async rec => {
-        const current = opened[rec.id]
-        if (current && !current.loading) {
-          setOpened(prev => { const next = { ...prev }; delete next[rec.id]; return next })
-          return
-        }
-        setOpened(prev => ({ ...prev, [rec.id]: { loading: true } }))
-        try {
-          const transcript = await api('GET', `/recordings/${encodeURIComponent(rec.id)}/transcript`)
-          setOpened(prev => ({ ...prev, [rec.id]: { loading: false, transcript } }))
-        } catch (e) {
-          setOpened(prev => ({ ...prev, [rec.id]: { loading: false, error: e.message } }))
-        }
-      }
-
-      // 后台取回没有面板回调。打开时从当前库找，重启、条目改名后也能定位。
-      const openInObsidian = async rec => {
-        try {
-          const entry = await api('GET', `/recordings/${encodeURIComponent(rec.id)}/entry`)
-          if (entry.vaultPath !== vaultPath) throw Error('资料库已切换，请刷新后再试')
-          if (entry.source !== (rec.source_url || '录音') || (rec.original_path && entry.original !== rec.original_path)) {
-            throw Error('素材来源与任务不符，请核对录音编号')
-          }
-          const abs = String(vaultPath).replace(/[\\/]+$/, '') + '/' + entry.path
-          window.open('obsidian://open?path=' + encodeURIComponent(abs), '_blank')
-        } catch (e) { setError(e.message) }
-      }
-
-      const askAi = async rec => {
-        const summary = opened[rec.id]?.transcript?.summary ?? rec.summary
-        if (!summary) { setError('这条录音还没有摘要'); return }
-        try {
-          await navigator.clipboard.writeText(summary)
-          setNotice('摘要已复制，粘贴到右侧对话里让 AI 继续讨论')
-        } catch { setError('没能复制摘要；可以在摘要里手动选中文字复制') }
-      }
-
-      const recordItem = rec => {
-        const steps = Array.isArray(rec.steps) ? rec.steps : []
-        const progress = Math.max(0, Math.min(100, Number(rec.progress) || 0))
-        const summary = opened[rec.id]
-        const canSummary = rec.status === 'ready' || rec.status === 'stored'
-        const isPlaying = playing?.id === rec.id
-        // 按链接提交的（视频、小红书图文笔记 #65）：没有原件可播放，按钮换成「打开原链接」
-        const note = rec.kind === 'note'
-        const video = rec.kind === 'video' || note
-        const kindLabel = note ? '图文' : '视频'
-        const type = draftTypes[rec.id] ?? rec.summary_type ?? ''
-        const chosenType = type || (video ? kindLabel : '会议')
-        return h('div', { key: rec.id, className: 'beer-rec-item' + (isPlaying ? ' on' : '') },
-          h('div', { className: 'beer-rec-hd' },
-            h('b', { title: video ? rec.source_url : rec.filename }, recTitle(rec)),
-            video && h('span', { className: 'beer-chip' }, kindLabel),
-            h('span', { className: 'beer-chip' + (rec.status === 'failed' ? ' bad' : '') }, REC_STATUS[rec.status] ?? rec.status ?? '未知'),
-            // 视频按「视频」、图文按「图文」摘要时不再重复显示；改成别的摘要类型才显示
-            rec.summary_type && !(video && rec.summary_type === kindLabel) && h('span', { className: 'beer-chip' }, rec.summary_type),
-            rec.status === 'failed' && h('button', { className: 'beer-btn', onClick: () => retry(rec.id), disabled: retrying === rec.id }, retrying === rec.id ? '重试中…' : '重试'),
-            rec.status !== 'processing' && h('button', { className: 'beer-btn', onClick: () => removeRecord(rec), disabled: deleting === rec.id, title: '删除记录，对应素材条目移到回收站' + (video ? '' : '；NAS 上的原件保留') }, deleting === rec.id ? '删除中…' : '删除')),
-          h('div', { className: 'beer-steps' }, steps.map(step =>
-            h('span', { key: step.key, className: 'beer-step ' + step.status }, `${STEP_MARK[step.status] ?? '○'} ${step.name}`))),
-          progress > 0 && progress < 100 && h('div', { className: 'beer-bar' }, h('i', { style: { width: progress + '%' } })),
-          (rec.error_code || rec.error) && h('div', { className: 'beer-err' }, [rec.error_code, rec.error].filter(Boolean).join(' · ')),
-          rec.mail_error && h('div', { className: 'beer-err' }, '通知邮件没发出去：' + rec.mail_error),
-          video && (rec.author || rec.text_source_label) && h('div', { className: 'beer-muted' },
-            [rec.author && `作者：${rec.author}`,
-              rec.text_source_label && `文字来源：${rec.text_source_label}`]
-              .filter(Boolean).join(' · ')),
-          h('div', { className: 'beer-actions' },
-            video
-              ? h('button', { className: 'beer-btn', onClick: () => window.open(rec.source_url, '_blank') }, '打开原链接')
-              : h('button', {
-              className: 'beer-btn',
-              onClick: () => setPlaying(prev => ({
-                id: rec.id,
-                title: recTitle(rec),
-                startAt: prev?.id === rec.id ? Number(prev.startAt) || 0 : 0,
-                nonce: Date.now(),
-              })),
-            }, isPlaying ? '重新播放' : '播放'),
-            canSummary && h('button', { className: 'beer-btn', onClick: () => toggleSummary(rec) }, summary && !summary.loading ? '收起摘要' : '展开摘要'),
-            canSummary && h('select', {
-              className: 'beer-mat-select',
-              value: chosenType,
-              'aria-label': video ? '摘要类型' : '录音类型',
-              onChange: e => setDraftTypes(prev => ({ ...prev, [rec.id]: e.target.value })),
-            }, SUMMARY_TYPES.map(t => h('option', { key: t, value: t }, t))),
-            canSummary && h('button', {
-              className: 'beer-btn',
-              onClick: () => resummarize(rec, chosenType),
-              disabled: resummarizing === rec.id,
-              title: '按选中的类型重做摘要；文字稿和字幕不动',
-            }, resummarizing === rec.id ? '重新总结中…' : '重新总结'),
-            canSummary && h('button', { className: 'beer-btn', onClick: () => openInObsidian(rec) }, '在 Obsidian 打开'),
-            canSummary && h('button', { className: 'beer-btn', onClick: () => askAi(rec) }, '交给 AI 讨论')),
-          summary?.loading && h('div', { className: 'beer-muted' }, '读摘要…'),
-          summary?.error && h('div', { className: 'beer-err' }, summary.error),
-          summary?.transcript && h('div', { className: 'beer-summary' },
-            summary.transcript.summary_type && h('div', { className: 'beer-muted' }, `类型：${summary.transcript.summary_type}`),
-            summary.transcript.summary
-              ? h(MarkdownPreview, { source: summary.transcript.summary })
-              : h('span', { className: 'beer-muted' }, '摘要待生成')))
-      }
-
-      // 播放器只在用户点播放 / 从搜索结果跳进来时才挂载，音频也到这时才向 Beer 请求。
-      const player = playing && h('div', { className: 'beer-player' },
-        h('div', { className: 'beer-rec-hd' },
-          h('b', { title: playing.title }, playing.title ?? playing.id),
-          Number(playing.startAt) > 0 && h('span', { className: 'beer-chip warn' }, `从 ${formatClock(playing.startAt)} 开始`),
-          h('button', { className: 'beer-btn ghost', onClick: () => setPlaying(null) }, '关闭播放器')),
-        h('audio', {
-          key: `${playing.id}|${playing.startAt ?? 0}|${playing.nonce}`,
-          controls: true,
-          autoPlay: true,
-          preload: 'metadata',
-          src: `${API}/recordings/${encodeURIComponent(playing.id)}/audio?beerVault=${scope}`,
+      return h('div', { className: 'beer-player' },
+        h('audio', { controls: true, preload: startAt === undefined ? 'none' : 'metadata', src, 'aria-label': '播放录音',
+          style: { width: '100%', display: 'block' }, onError: explain, onPlaying: () => fail(''),
           onLoadedMetadata: e => {
-            const at = Number(playing.startAt) || 0
-            if (at <= 0 || seeked.current) return
-            seeked.current = true
-            try { e.currentTarget.currentTime = at } catch {}
-          },
-          onError: () => setError('这条录音的音频暂时播不出来；家里连不上或原件还没准备好'),
-        }),
-        h('div', { className: 'beer-muted' }, '第一次播放会从家里下载到本机缓存，之后直接读本地；拖动进度条只取需要的那一段。'))
-
-      const dropText = dragging ? '松手就开始上传' : '把录音拖到这里上传（可以多选），或点这里选文件'
-      return h('div', { className: 'beer-rec' },
-        player,
-        h('div', {
-          className: 'beer-drop' + (dragging ? ' on' : ''),
-          role: 'button',
-          tabIndex: 0,
-          onDragEnter: e => { e.preventDefault(); setDragging(true) },
-          onDragOver: e => { e.preventDefault(); setDragging(true) },
-          onDragLeave: e => { if (e.currentTarget === e.target) setDragging(false) },
-          onDrop: e => { e.preventDefault(); setDragging(false); uploadFiles(e.dataTransfer?.files) },
-          onClick: () => inputRef.current?.click(),
-          onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click() } },
-        },
-          h('div', null, dropText),
-          h('div', { className: 'beer-muted' }, '不用选类型；上传后交给家里转写。连不上家里时直接报错，不会排队。'),
-          h('input', {
-            ref: inputRef, type: 'file', multiple: true, accept: 'audio/*,video/*', style: { display: 'none' },
-            onClick: e => e.stopPropagation(),
-            onChange: e => { uploadFiles(e.target.files); e.target.value = '' },
-          })),
-        h('form', {
-          className: 'beer-actions',
-          onSubmit: e => { e.preventDefault(); submitVideoLink() },
-        },
-          h('input', {
-            className: 'beer-mat-select',
-            style: { flex: '1 1 240px', minWidth: 0, maxWidth: 'none' },
-            type: 'text',
-            placeholder: platformNames
-              ? `或者粘贴链接或分享文字（${platformNames}），整理出全文和摘要`
-              : '或者粘贴链接或分享文字，整理出全文和摘要',
-            value: videoLink,
-            onChange: e => setVideoLink(e.target.value),
-            'aria-label': '视频链接或分享文字',
-          }),
-          h('label', {
-            className: 'beer-muted',
-            style: { display: 'flex', gap: 4, alignItems: 'center' },
-            title: '不勾：下载音轨本地转录。勾上：有平台字幕就用字幕，没有再本地转录',
-          },
-            h('input', { type: 'checkbox', checked: usePlatformSubtitles, onChange: e => setUsePlatformSubtitles(e.target.checked) }),
-            '用平台字幕'),
-          h('button', { className: 'beer-btn', type: 'submit', disabled: submittingLink || !videoLink.trim() },
-            submittingLink ? '提交中…' : '转写链接')),
-        uploads.length > 0 && h('div', { className: 'beer-rec-list' }, uploads.map(u =>
-          h('div', { key: u.key, className: 'beer-rec-item' },
-            h('div', { className: 'beer-rec-hd' },
-              h('b', { title: u.name }, u.name),
-              h('span', { className: 'beer-chip' + (u.status === 'error' ? ' bad' : '') },
-                u.status === 'uploading' ? `上传中 ${Math.round(u.progress * 100)}%` : u.status === 'done' ? '已上传' : '上传失败'),
-              h('span', { className: 'beer-muted' }, formatBytes(u.size))),
-            u.status === 'uploading' && h('div', { className: 'beer-bar' },
-              h('i', { style: { width: Math.max(2, Math.round(u.progress * 100)) + '%' } })),
-            u.error && h('div', { className: 'beer-err' }, u.error)))),
-        notice && h('div', { className: 'beer-muted', role: 'status' }, notice),
-        error && h('div', { className: 'beer-err', role: 'alert' }, error),
-        h('div', { className: 'beer-actions' },
-          h('button', { className: 'beer-btn pri', onClick: runSync, disabled: syncing }, syncing ? '取回中…' : '取回并写入素材'),
-          h('button', { className: 'beer-btn', onClick: load }, '刷新')),
-        records === null
-          ? h('div', { className: 'beer-muted' }, '加载中…')
-          : records.length === 0
-            ? h('div', { className: 'beer-muted' }, '家里还没有录音。把手机录的音拖到上面，或者粘贴一个视频链接。')
-            : h('div', { className: 'beer-rec-list' }, records.map(recordItem)))
+            if (startAt === undefined) return
+            e.target.currentTime = startAt
+            e.target.play().catch(() => {})
+          } }),
+        error && h('p', { role: 'alert', className: 'beer-err' }, error))
     }
+
+    /** 素材详情顶部的播放入口：录音直接放，视频回原网站。从搜索进来时从命中的那句开始。 */
+    function MaterialMedia({ folder, playAt }) {
+      const [media, setMedia] = useState(null)
+      useEffect(() => {
+        let gone = false
+        api('GET', '/library/file?path=' + encodeURIComponent(folder + '/index.md')).then(note => {
+          if (gone) return
+          const found = mediaOf(note.content ?? '')
+          setMedia(found)
+          if (found?.video && playAt !== undefined) window.open(videoLinkAt(found.video, playAt), '_blank', 'noopener,noreferrer')
+        }).catch(() => {})
+        return () => { gone = true }
+      }, [folder, playAt])
+      if (media?.audio) return h(AudioPlayer, { key: media.audio, path: media.audio, startAt: playAt })
+      return media?.video ? h('a', { className: 'beer-btn', href: videoLinkAt(media.video, playAt), target: '_blank', rel: 'noopener noreferrer' },
+        playAt ? '在原网站从 ' + formatClock(playAt) + ' 播放' : '在原网站播放') : null
+    }
+
+    function ManagedHistory() {
+      const path = '/managed/history'
+      const [page, list] = useState(null)
+      const [detail, show] = useState(null)
+      const [playing, play] = useState(false)
+      const [error, fail] = useState('')
+      const [busy, setBusy] = useState(false)
+      const active = useRef(null)
+      useEffect(() => () => active.current?.abort(), [])
+      const read = async work => {
+        active.current?.abort()
+        const controller = new AbortController()
+        active.current = controller
+        setBusy(true)
+        fail('')
+        play(false)
+        try { await work(controller.signal) }
+        catch (e) { if (!controller.signal.aborted) fail(e.message) }
+        finally { if (!controller.signal.aborted) setBusy(false) }
+      }
+      const browse = offset => read(async signal => {
+        show(null)
+        const result = await api('GET', path + '?offset=' + offset)
+        signal.throwIfAborted()
+        list({ ...result, offset })
+      })
+      const open = async (id, signal) => {
+        show(null)
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id)) throw Error('这条素材没有有效的历史编号')
+        const result = await api('GET', path + '/' + id)
+        signal.throwIfAborted()
+        show(result)
+        return result
+      }
+      const button = (text, onClick, label) => h('button', { type: 'button', className: 'beer-btn', disabled: busy, onClick, 'aria-label': label }, text)
+      return h('section', { 'aria-label': '历史记录' },
+        h('div', { className: 'tc-hd' },
+          h('h2', null, '历史记录'),
+          h('span', { className: 'beer-muted' }, '以前的录音、视频和图文，只能查看'),
+          h('span', { className: 'sp' }),
+          busy && h('span', { className: 'beer-muted', role: 'status' }, '加载中…'),
+          page || detail ? button('收起', () => { active.current?.abort(); play(false); show(null); list(null) }, '收起历史记录')
+            : button('查看', () => browse(0), '查看历史记录')),
+        error && h('p', { role: 'alert', className: 'beer-err' }, error),
+        (page || detail) && h('div', { className: 'beer-card' },         detail ? h('div', { className: 'tc-form' },
+          h('h3', null, detail.title || detail.id),
+          h('div', { className: 'beer-rowo' },
+            button('返回列表', () => page ? read(() => show(null)) : browse(0)),
+            detail.has_audio && !playing && button('播放录音', () => play(true))),
+          playing && h(AudioPlayer, { path: path + '/' + detail.id + '/audio', startAt: 0 }),
+          [['summary', '摘要'], ['markdown', '文字稿'], ['note_text', '正文'], ['image_text', '图上文字'], ['srt', '字幕']]
+            .map(([key, label]) => detail[key] && h('div', { key },
+              h('h4', null, label), h('p', { style: { whiteSpace: 'pre-wrap' } }, detail[key]))))
+          : h(React.Fragment, null,
+            !page.items.length && h('div', { className: 'tc-empty' }, '暂无历史记录。'),
+            page.items.map(item => h('div', { key: item.id, className: 'tc-task tc-row flat' },
+              h('span', { className: 'ri' }, icon({ recording: 'audio', note: 'image', video: 'video' }[item.kind])),
+              h('div', { className: 'm' },
+                h('div', { className: 't', title: item.title || item.id }, item.title || item.id),
+                h('div', { className: 's' }, { recording: '录音', note: '图文', video: '视频' }[item.kind] + ' · ' + item.created_at.slice(0, 10))),
+              button('打开', () => read(signal => open(item.id, signal)), '打开 ' + (item.title || item.id)))),
+            (page.offset > 0 || page.next_offset !== null) && h('div', { className: 'tc-part beer-rowo' },
+              page.offset > 0 && button('上一页', () => browse(Math.max(0, page.offset - 50))),
+              page.next_offset !== null && button('下一页', () => browse(page.next_offset))))))
+    }
+
+    const COMPACT_TOP_WIDTH = 1060 // 顶栏完整内容约 1050 宽，再窄资料库名就会被截断
 
     function BusinessPanel({ renderSlot, SessionProvider, renderFactorySlot, onVaultChanged }) {
       const [choosing, setChoosing] = useState(false)
@@ -5020,10 +5312,36 @@
       const ownedSessionId = session?.sessionId
       const owned = !!ownedSessionId
       const contextTokens = useContextTokens(ownedSessionId)
-      const [entryPaths, setEntryPaths] = useState({}) // 录音编号 → 素材条目路径（从 sync 结果记下，打开 Obsidian 用）
       const [searchInput, setSearchInput] = useState('')
       const [searchOpen, setSearchOpen] = useState(false)
-      const [settingsOpen, setSettingsOpen] = useState(false)
+      const [settingsOpen, setSettingsOpen] = useState('') // 打开的设置项目
+      const [settingsStamp, setSettingsStamp] = useState(0)
+      const [catalog, setCatalog] = useState(null)
+      const watcher = useRef(null)
+      // 只有配对变化才清空。例行核验时保留当前页面，不丢正在填写的内容。
+      const refreshCatalog = useCallback(({ reset }) => {
+        if (reset) setCatalog(null)
+        watcher.current?.refresh()
+      }, [])
+      useEffect(() => {
+        const active = watchCatalog(() => api('POST', '/settings/managed/catalog', {}), setCatalog)
+        watcher.current = active
+        return () => { watcher.current = null; active.stop() }
+      }, [])
+      // 每日自动写只在打开面板和重新聚焦时检查。没打开开关时服务端直接返回，不访问 Home。
+      const [unknownStamp, setUnknownStamp] = useState(0)
+      const canWrite = catalog?.essay?.state === 'ready'
+      useEffect(() => {
+        if (!canWrite || vault?.status !== 'ready') return
+        const run = () => api('POST', '/unknown/daily/run', {}).then(result => {
+          if (!result.submitted) return
+          setUnknownStamp(n => n + 1)
+          notify('今天的未知之境开始写了，写好会存到未知之境。')
+        }).catch(() => {})
+        run()
+        window.addEventListener('focus', run)
+        return () => window.removeEventListener('focus', run)
+      }, [canWrite, vault?.path])
       const [capabilities, setCapabilities] = useState({})
       const readCapabilities = useCallback(async () => {
         try { setCapabilities(await api('GET', '/capabilities')) } catch (e) {
@@ -5037,14 +5355,12 @@
         return () => window.removeEventListener('focus', readCapabilities)
       }, [readCapabilities, vault?.path])
       // 设置里保存了密钥后让顶栏的状态立即重查：换 key 让组件重新挂载。
-      const [pillKeys, setPillKeys] = useState({ quota: 0, machines: 0 })
+      const [pillKeys, setPillKeys] = useState({ quota: 0 })
       const onSecretSaved = useCallback(async name => {
         await readCapabilities()
         if (name === 'opencode' || name === 'opencode-go-api-key') setPillKeys(k => ({ ...k, quota: k.quota + 1 }))
-        if (name === 'home' || name === 'home-api-key') setPillKeys(k => ({ ...k, machines: k.machines + 1 }))
       }, [readCapabilities])
       const [openRequest, setOpenRequest] = useState(null)
-      const [playRequest, setPlayRequest] = useState(null) // 搜索命中的文字稿：切到录音分页并从 playAt 开始播
       const [notice, setNotice] = useState('')
       const searchRef = useRef(null)
       const noticeTimer = useRef(null)
@@ -5081,17 +5397,6 @@
         } catch (e) { setError(e.message) }
       }, [])
       useEffect(() => { load() }, [load])
-
-      // 取回录音结果：记下每条写到了哪个素材条目，并返回家里的 sync 结果。
-      const syncNow = useCallback(async vaultPath => {
-        const result = await api('POST', '/recordings/sync', { vaultPath })
-        const paths = {}
-        for (const item of [...(result?.imported ?? []), ...(result?.skipped ?? [])]) {
-          if (!item?.reason && item?.id && item.path) paths[item.id] = item.path
-        }
-        if (Object.keys(paths).length) setEntryPaths(prev => ({ ...prev, ...paths }))
-        return result
-      }, [])
 
       const chooseVault = () => setChoosing(true)
       const manualPath = h('button', {
@@ -5192,14 +5497,6 @@
             : '没能放进对话，也没能复制，请手动复制路径。')
       }
 
-      // 首页「识别到日程」的「改一下」：只放进对话草稿，不自动发送。
-      const restateSchedule = async text => {
-        const result = await attachToConversation(text)
-        notify(result === 'draft' ? '已把这条日程带进对话草稿，改完自己发送。'
-          : result === 'clipboard' ? '没有可用对话，已复制到剪贴板；先点「开始对话」再粘贴。'
-            : '没能放进对话，也没能复制，请手动输入。')
-      }
-
       const askAI = async query => {
         const q = (query || '').trim()
         if (!q) { notify('先输入要找的内容。'); return }
@@ -5210,7 +5507,7 @@
             : '没能附到对话，也没能复制。')
       }
 
-      // 文字稿归在「录音」组，但录音分页只有列表、打不开文件；文字稿就在素材条目里，到素材分页打开它。
+      // 文字稿归在 recordings 分页，但任务中心只有列表、打不开文件；文字稿就在素材条目里，到素材分页打开它。
       const openHit = hit => {
         const tabId = hit.kind === 'transcript' ? 'materials' : hit.tabId
         setSearchOpen(false)
@@ -5218,13 +5515,12 @@
         setOpenRequest({ tabId, path: hit.path, nonce: Date.now() + Math.random() })
       }
 
-      // 文字稿命中带 playAt：切到录音分页，播放器加载这条录音并 seek 到那一句。
+      // 文字稿命中带 playAt：打开那条素材，从那一句开始播放。
       const playFromHit = hit => {
         setSearchOpen(false)
-        setTab('recordings')
-        setPlayRequest({ path: hit.path, playAt: hit.playAt, nonce: Date.now() + Math.random() })
+        setTab('materials')
+        setOpenRequest({ tabId: 'materials', path: hit.path, playAt: hit.playAt, nonce: Date.now() + Math.random() })
       }
-      const clearPlayRequest = useCallback(() => setPlayRequest(null), [])
 
       // 选题分页建出选题后切到文章分页并打开那一篇。
       const openArticle = path => {
@@ -5265,12 +5561,11 @@
         content = h(HomeView, {
           key: `${vault.path}|home`,
           narrow: width - chatWidth < 760,
-          onOpenTab: setTab,
+          catalog, onOpenTab: setTab,
           onOpenArticle: openArticle,
           onOpenConflict: openConflict,
           onError: setError,
           onSayInChat: sayInChat,
-          onRestate: restateSchedule,
         })
       } else if (current?.id === 'topics') {
         content = h(TopicsView, {
@@ -5280,6 +5575,7 @@
         })
       } else if (current?.id === 'unknown') {
         content = h(UnknownView, {
+          catalog, stamp: unknownStamp,
           key: `${vault.path}|unknown`,
           narrow: width - chatWidth < 700,
           onError: setError,
@@ -5287,22 +5583,23 @@
       } else if (current?.id === 'materials') {
         content = h(MaterialsView, {
           key: `${vault.path}|materials`, capabilities, notify, vaultPath: vault.path,
+          onSubmitLinks: text => { handedLinks = text; setTab('recordings') },
           narrow: width - chatWidth < 640,
           onError: setError,
           openRequest: openRequest && openRequest.tabId === 'materials' ? openRequest : null,
         })
       } else if (current?.id === 'recordings') {
-        content = !capabilities.home
-          ? h('div', { className: 'beer-card' },
-            h('h2', null, '录音与图文'),
-            h('p', null, '连接 Home 后可提交录音、平台链接，查看任务进度并取回结果。已保存的文字稿和原图仍在素材里。'),
+        const onOpenMaterial = path => openHit({ tabId: path.startsWith('内容库/未知之境/') ? 'unknown' : 'materials', path })
+        content = catalogStatus(catalog)
+          ? h(CatalogCard, { key: vault.path, catalog, open: onOpenMaterial, openSettings: setSettingsOpen, stamp: settingsStamp,
+            refresh: () => watcher.current?.refresh() },
+            catalog.state === 'current' && h(ManagedHistory, { key: 'history-' + vault.path }))
+          : h('div', { className: 'tc' }, h('div', { className: 'beer-card' }, h('div', { className: 'tc-empty' },
+            h('b', null, '还没有配对托管 Home'),
+            '配对后可以转写录音和视频、保存链接。已保存的内容仍在素材里。',
             h('div', { className: 'beer-rowo' },
-              h('button', { className: 'beer-btn pri', onClick: () => setSettingsOpen(true) }, '设置 Home'),
-              h('button', { className: 'beer-btn', onClick: () => setTab('materials') }, '查看素材')))
-          : h(RecordingsView, {
-            key: vault.path, vaultPath: vault.path, syncNow, entryPaths,
-            playRequest, onPlayHandled: clearPlayRequest,
-          })
+              h('button', { className: 'beer-btn pri', onClick: () => setSettingsOpen('home') }, '设置 Home'),
+              h('button', { className: 'beer-btn', onClick: () => setTab('materials') }, '查看素材')))))
       } else if (current?.id === 'trash') {
         content = h(TrashView, {
           key: `${vault.path}|trash`,
@@ -5359,53 +5656,50 @@
       const chatLong = owned && contextTokens != null && contextTokens >= LONG_CHAT_TOKENS
         && h('div', { className: 'beer-chat-long', role: 'status' }, '对话已经很长，可以点「新对话」新开。')
 
-      // 固定分页在竖线左边，用「＋」加的分页在右边（布局见 docs/layouts/v3.html）。
-      const renderTab = t => h('button', {
-        key: t.id, role: 'tab', 'aria-selected': t.id === tab,
-        className: 'beer-tab' + (t.id === tab ? ' on' : ''), onClick: () => setTab(t.id),
-        title: t.custom ? `自定义分页 · ${t.folder}` : undefined,
-      }, (t.id === 'home' ? '⌂ ' : '') + t.title)
-      const fixedTabs = tabs.filter(t => !t.custom)
-      const customTabs = tabs.filter(t => t.custom)
+      // 顶栏放不下完整内容时换成紧凑写法，始终只占一行。
+      const compact = width < COMPACT_TOP_WIDTH
+      const vaultName = vaultReady ? vault.path.split(/[\\/]/).pop() || vault.path : ''
 
       return h('div', { className: 'beer', ref: rootRef },
         h('style', null, CSS),
-        h('header', { 'data-window-drag': '', className: 'beer-top' },
+        h('header', { 'data-window-drag': '', className: 'beer-top' + (compact ? ' compact' : '') },
           h('span', { className: 'beer-ttl' }, 'Beer'),
           h('input', {
             ref: searchRef,
             className: 'beer-search',
             value: searchInput,
-            placeholder: `搜索整个资料库 ${SEARCH_KEY}`,
+            placeholder: compact ? `搜索 ${SEARCH_KEY}` : `搜索整个资料库 ${SEARCH_KEY}`,
             'aria-label': '搜索资料库',
             onChange: e => setSearchInput(e.target.value),
             onKeyDown: e => {
               if (e.key === 'Enter' && !e.nativeEvent?.isComposing) { e.preventDefault(); setSearchOpen(true) }
             },
           }),
-          capabilities.home && h(MachinePill, { key: 'machines-' + pillKeys.machines }),
           capabilities.opencode && h(QuotaPill, { key: 'quota-' + pillKeys.quota }),
           h('button', {
-            type: 'button', className: 'beer-gear', onClick: () => setSettingsOpen(true),
-            title: '设置连接和自动任务', 'aria-label': '设置', 'aria-expanded': settingsOpen,
+            type: 'button', className: 'beer-gear', onClick: () => setSettingsOpen('home'),
+            title: '设置连接和自动任务', 'aria-label': '设置', 'aria-expanded': !!settingsOpen,
           }, '⚙'),
           h('div', { className: 'beer-vault' },
-            vaultReady && h('span', { title: vault.path }, vault.path.split(/[\\/]/).pop() || vault.path),
-            vaultReady && h('button', { className: 'beer-btn ghost', onClick: chooseVault, disabled: busy }, '更换库'),
-            vaultReady && manualPath)),
+            vaultReady && compact && h(Menu, {
+              label: vaultName, title: `资料库：${vault.path}`, className: 'beer-btn ghost',
+              items: [
+                { key: 'choose', label: '更换库', onClick: chooseVault, disabled: busy },
+                { key: 'path', label: '输入路径', onClick: () => setEditingPath(true), disabled: busy },
+              ],
+            }),
+            vaultReady && !compact && h('span', { title: vault.path }, vaultName),
+            vaultReady && !compact && h('button', { className: 'beer-btn ghost', onClick: chooseVault, disabled: busy }, '更换库'),
+            vaultReady && !compact && manualPath)),
         error && h('div', { className: 'beer-err', role: 'alert' }, error),
         notice && h('div', { className: 'beer-toast', role: 'status' }, notice),
         h('div', { className: 'beer-body' },
           h('div', { className: 'beer-biz' },
-            h('nav', { className: 'beer-tabs', role: 'tablist' },
-              fixedTabs.map(renderTab),
-              customTabs.length > 0 && h('span', { key: 'sep', className: 'beer-tabs-sep', 'aria-hidden': true }),
-              customTabs.map(renderTab),
-              vaultReady && h('button', {
-                key: 'add', type: 'button', className: 'beer-tab-add',
-                onClick: () => setFormOpen(open => !open), 'aria-expanded': formOpen,
-                title: '添加自定义分页', 'aria-label': '添加自定义分页',
-              }, '＋')),
+            // 固定分页在竖线左边，用「＋」加的分页在右边（布局见 docs/layouts/v3.html）。
+            h(TabBar, {
+              tabs, tab, onSelect: setTab, canAdd: vaultReady,
+              formOpen, onToggleForm: () => setFormOpen(open => !open),
+            }),
             formOpen && h(TabForm, { onCreate: createTab, onCancel: () => setFormOpen(false) }),
             h('div', { className: 'beer-content' }, h(Connections.Provider, { value: capabilities }, content))),
           h('aside', { className: 'beer-chat' + (collapsed ? ' mini' : ''), style: { width: chatWidth } },
@@ -5438,14 +5732,14 @@
           open: choosing, busy, onPicked: selectVault, onCancel: () => setChoosing(false),
           onError: message => { setChoosing(false); setError(message) },
         }, { fallback: choosing && h('div', { className: 'beer-err', role: 'alert' }, '当前宿主未提供目录选择器') }),
-        settingsOpen && h(SettingsOverlay, { vaultPath: vaultReady ? vault.path : undefined, onClose: () => setSettingsOpen(false), onSaved: onSecretSaved }),
+        settingsOpen && h(SettingsOverlay, { section: settingsOpen, onManaged: refreshCatalog, vaultPath: vaultReady ? vault.path : undefined, onClose: () => { setSettingsOpen(''); setSettingsStamp(n => n + 1) }, onSaved: onSecretSaved }),
         searchOpen && h(SearchOverlay, {
           initialQuery: searchInput,
           onClose: () => setSearchOpen(false),
           onOpen: openHit,
           onAttach: attachHit,
           onAskAI: askAI,
-          onPlayFrom: capabilities.home ? playFromHit : undefined,
+          onPlayFrom: catalog?.state === 'current' ? playFromHit : undefined,
         }))
     }
 
@@ -5500,6 +5794,16 @@
     return { apply, inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace'] }
   }
 
+  factory.summaryDiff = summaryDiff
+  factory.managedTaskStatus = managedTaskStatus
+  factory.resubmission = resubmission
+  factory.mediaOf = mediaOf
+  factory.unknownRunState = unknownRunState
+  factory.transcriptionStatus = transcriptionStatus
+  factory.essayPreview = essayPreview
+  factory.catalogStatus = catalogStatus
+  factory.taskState = taskState
+  factory.watchCatalog = watchCatalog
   factory.createPageStore = createPageStore // 单元测试用
   window.__ModuleLoader__.load({ id: 'beer-workbench', factory })
 })()

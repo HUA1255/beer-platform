@@ -435,7 +435,7 @@ test('汇总：/home 和 /schedule 的没排期数量、组内数量和预估总
   assert.deepEqual(summaryOnly.summary, list.summary)
 })
 
-test('AI 工具建日程：items 里带 subtasks，第一次只复述，确认后写出缩进步骤', async t => {
+test('AI 工具建日程：items 里带 subtasks，写出缩进步骤', async t => {
   const beer = await startBeer(t, { vault: {}, now: NOW })
   const items = [{
     title: '做一期 Beer 讲解视频',
@@ -447,14 +447,8 @@ test('AI 工具建日程：items 里带 subtasks，第一次只复述，确认�
     ],
   }]
 
-  const preview = await createScheduleItems(beer.context, { items })
-  assert.match(preview.text, /共 3 步/)
-  assert.match(preview.text, /写讲解稿/)
-  assert.match(preview.text, /确认吗/)
-  // 复述阶段不写文件。
-  await assert.rejects(readFile(join(beer.vault, SCHEDULE_PATH)), error => error.code === 'ENOENT')
-
-  const done = await createScheduleItems(beer.context, { items, confirmToken: preview.confirmToken })
+  const done = await createScheduleItems(beer.context, { items })
+  assert.match(done.text, /共 3 步.*写讲解稿/)
   assert.match(done.text, /已建好 1 条日程/)
   const rows = (await readSchedule(beer)).trimEnd().split('\n')
   assert.equal(rows.length, 4)
@@ -469,7 +463,7 @@ test('AI 工具建日程：items 里带 subtasks，第一次只复述，确认�
   assert.equal(video.subtasks[0].when.label, '计划今天')
 })
 
-test('AI 工具改日程：changes.subtasks 拆步骤 / 改预估 / 计划日，复述确认码稳定', async t => {
+test('AI 工具改日程：changes.subtasks 拆步骤 / 改预估 / 计划日', async t => {
   const beer = await startBeer(t, {
     vault: {
       [SCHEDULE_PATH]: lines(
@@ -489,22 +483,8 @@ test('AI 工具改日程：changes.subtasks 拆步骤 / 改预估 / 计划日，
     ],
   }
 
-  const preview = await updateScheduleItem(beer.context, { id: 'video', changes })
-  assert.match(preview.text, /原来是/)
-  assert.match(preview.text, /改成/)
-  assert.match(preview.text, /共 3 步/)
-  assert.match(preview.text, /写讲解稿/)
-  // 预览不写文件。
-  assert.doesNotMatch(await readSchedule(beer), /写讲解稿/)
-
-  // 用同一份 changes 再次预览：确认码必须一样，否则用户确认后永远对不上。
-  const again = await updateScheduleItem(beer.context, { id: 'video', changes })
-  assert.equal(again.confirmToken, preview.confirmToken)
-
-  const done = await updateScheduleItem(beer.context, {
-    id: 'video', changes, confirmToken: preview.confirmToken,
-  })
-  assert.match(done.text, /已把编号 video 的日程改成/)
+  const done = await updateScheduleItem(beer.context, { id: 'video', changes })
+  assert.match(done.text, /已修改编号 video[^]*原来是[^]*改成.*共 3 步.*写讲解稿/)
 
   const content = await readSchedule(beer)
   assert.match(content, /^- \[ \] 做一期 Beer 讲解视频 %%beer id=video src=对话%% ⏱ 6 小时$/m)

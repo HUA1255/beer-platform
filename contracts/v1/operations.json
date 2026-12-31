@@ -1,0 +1,21 @@
+{
+  "video.transcribe": {
+    "title": "视频转写",
+    "input": {"kind": "link.url", "platforms": ["bilibili", "youtube", "zhihu"]},
+    "options": [{"id": "prefer_subtitles", "type": "boolean", "default": false}],
+    "required_outputs": ["source.json", "transcript.md"],
+    "optional_outputs": ["subtitles.srt"],
+    "data_use": [
+      {"material": "link.url", "destination": "已批准站点（B 站、YouTube、知乎）"},
+      {"material": "media", "destination": "家庭语音服务（媒体下载与本地转写）"}
+    ]
+  },
+  "text.summarize": {
+    "title": "生成摘要",
+    "input": {"kind": "material.bundle", "max_bytes": 8388608},
+    "options": [{"id": "type", "type": "choice", "values": ["会议", "口述灵感", "课程讲座", "视频", "图文"], "default": null}],
+    "required_outputs": ["summary.md"],
+    "optional_outputs": [],
+    "data_use": [{"material": "文字稿、正文、图片文字、标题和作者", "destination": "OpenCode Go / example/a"}]
+  }
+}

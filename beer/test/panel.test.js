@@ -13,7 +13,7 @@ test('面板状态：9 个固定分页按顺序给出，对话栏默认只有发
 
   assert.equal(res.status, 200)
   assert.deepEqual(res.body.tabs.map(tab => tab.id), FIXED_TABS)
-  assert.deepEqual(res.body.tabs.map(tab => tab.title), ['首页', '录音', '素材', '选题', '未知之境', '文章', '发布', '规则', '回收站'])
+  assert.deepEqual(res.body.tabs.map(tab => tab.title), ['首页', '任务中心', '素材', '选题', '未知之境', '文章', '发布', '规则', '回收站'])
   assert.deepEqual(res.body.chatCollapsed, {
     home: false, recordings: false, materials: false, topics: false, unknown: false,
     articles: false, publish: true, rules: false, trash: false,

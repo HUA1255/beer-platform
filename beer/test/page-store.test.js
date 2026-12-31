@@ -35,11 +35,11 @@ test('页面缓存：读过的内容能取回，再读会更新；读失败保�
 test('页面缓存：同一地址的请求不重叠，后来的等同一个结果', async () => {
   const pages = open()
   const { calls, read } = slow()
-  const both = [pages.get('/recordings', read), pages.get('/recordings', read)]
+  const both = [pages.get('/materials', read), pages.get('/materials', read)]
   assert.equal(calls.length, 1)
   calls[0].resolve('列表')
   assert.deepEqual(await Promise.all(both), ['列表', '列表'])
-  pages.get('/recordings', read)
+  pages.get('/materials', read)
   assert.equal(calls.length, 2, '上一次结束后才发下一次')
 })
 
@@ -58,24 +58,23 @@ test('页面缓存：带 ensure 的请求存进同一格，但不会被普通请
 
 test('页面缓存：写入后丢掉旧内容，返回要重读的整页', async () => {
   const pages = open()
-  for (const path of ['/home', '/articles', '/articles?status=x', '/schedule', '/recordings']) await pages.get(path, async () => path)
+  for (const path of ['/home', '/articles', '/articles?status=x', '/schedule']) await pages.get(path, async () => path)
   assert.deepEqual([...pages.wrote('/articles/delete')].sort(), ['/articles', '/home', '/schedule'])
   for (const path of ['/home', '/articles', '/articles?status=x', '/schedule']) assert.equal(pages.peek(path), undefined, path)
-  assert.equal(pages.peek('/recordings'), '/recordings', '本地写入不影响家里的录音列表')
 })
 
-test('页面缓存：日程写入只影响首页和日程，录音操作连录音列表一起丢，面板状态不影响', async () => {
+test('页面缓存：日程写入只影响首页和日程，素材操作让列表失效，面板状态不影响', async () => {
   const fill = async () => {
     const pages = open()
-    for (const path of ['/home', '/home/recordings', '/articles', '/schedule', '/recordings']) await pages.get(path, async () => path)
+    for (const path of ['/home', '/articles', '/schedule']) await pages.get(path, async () => path)
     return pages
   }
   let pages = await fill()
   assert.deepEqual([...pages.wrote('/schedule/quick-add')].sort(), ['/home', '/schedule'])
   assert.equal(pages.peek('/articles'), '/articles')
   pages = await fill()
-  pages.wrote('/recordings/a')
-  for (const path of ['/recordings', '/home/recordings', '/articles']) assert.equal(pages.peek(path), undefined, path)
+  pages.wrote('/materials/import/url')
+  for (const path of ['/materials', '/articles']) assert.equal(pages.peek(path), undefined, path)
   pages = await fill()
   assert.equal(pages.wrote('/panel/chat/home').length, 0)
   assert.equal(pages.peek('/home'), '/home')
@@ -114,4 +113,13 @@ test('页面缓存：最多留 60 份，最久没更新的先丢', async () => {
   for (let i = 0; i <= 60; i++) await pages.get('/library/folder?path=' + i, async () => i)
   assert.equal(pages.peek('/library/folder?path=0'), undefined)
   assert.equal(pages.peek('/library/folder?path=60'), 60)
+})
+
+test('托管配对和轮询不会触发旧连接或资料库页面重新读取', async () => {
+  const pages = open()
+  for (const key of ['/home', '/materials', '/articles']) await pages.get(key, async () => key)
+  for (const action of ['start', 'poll', 'check', 'forget']) {
+    assert.equal(pages.wrote('/settings/managed/' + action).length, 0)
+  }
+  assert.equal(pages.peek('/materials'), '/materials')
 })

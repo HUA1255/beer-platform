@@ -1,0 +1,75 @@
+{
+  "beer": {
+    "request": {"as":"beer","method":"GET","path":"/v1/capabilities"},
+    "response": {
+      "status": 200,
+      "headers": {"ETag":"\"beer-c42\"","Cache-Control":"private, no-cache"},
+      "body": {
+        "document": "app.catalog",
+        "protocol": 1,
+        "home_id": "home-01",
+        "refresh_after_seconds": 30,
+        "operations": [
+          {
+            "id": "meeting.minutes",
+            "major": 1,
+            "offer_revision": "offer-17",
+            "state": "ready",
+            "title": "生成会议纪要",
+            "input": {"kind":"audio.file","max_bytes":524288000},
+            "options": [{"id":"subtitles","type":"boolean","default":false}],
+            "required_outputs": ["transcript.md","summary.md","original.wav"],
+            "optional_outputs": ["subtitles.srt"],
+            "data_use": [
+              {"material":"audio","destination":"家庭语音服务"},
+              {"material":"transcript","destination":"外部文本模型 A"}
+            ],
+            "delivery_targets": ["work-inbox","archive"],
+            "approval": "per_run"
+          }
+        ]
+      }
+    }
+  },
+  "unchanged": {
+    "request": {"as":"beer","method":"GET","path":"/v1/capabilities","headers":{"If-None-Match":"\"beer-c42\""}},
+    "response": {"status":304,"headers":{"ETag":"\"beer-c42\"","Cache-Control":"private, no-cache"}}
+  },
+  "other": {
+    "request": {"as":"other","method":"GET","path":"/v1/capabilities","headers":{"If-None-Match":"\"beer-c42\""}},
+    "response": {
+      "status": 200,
+      "headers": {"ETag":"\"other-c1\"","Cache-Control":"private, no-cache"},
+      "body": {
+        "document": "app.catalog",
+        "protocol": 1,
+        "home_id": "home-01",
+        "refresh_after_seconds": 30,
+        "operations": []
+      }
+    }
+  },
+  "paused": {
+    "request": {"as":"beer","method":"GET","path":"/v1/capabilities","headers":{"If-None-Match":"\"beer-c42\""}},
+    "response": {
+      "status": 200,
+      "headers": {"ETag":"\"beer-c43\"","Cache-Control":"private, no-cache"},
+      "body": {
+        "document": "app.catalog",
+        "protocol": 1,
+        "home_id": "home-01",
+        "refresh_after_seconds": 30,
+        "operations": [
+          {
+            "id": "meeting.minutes",
+            "major": 1,
+            "offer_revision": "offer-18",
+            "state": "unavailable",
+            "reason": "paused",
+            "title": "生成会议纪要"
+          }
+        ]
+      }
+    }
+  }
+}

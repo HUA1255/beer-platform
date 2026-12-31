@@ -309,7 +309,9 @@ test('新建手动素材：写成 内容库/素材/<日期>-<名称>/index.md，
   ])
   const guide = await readFile(join(beer.vault, '内容库/素材/说明.md'), 'utf8')
   assert.match(guide, /类型：录音、视频、图文、链接、图片、文字、PDF、手动/)
-  assert.match(guide, /- 图文：小红书图文笔记/)
+  assert.match(guide, /- 图文：公众号文章/)
+  assert.match(guide, /- 视频：B 站、YouTube、知乎视频/)
+  assert.doesNotMatch(guide, /平台链接仅保存网址|试算|交给家里/)
   assert.match(guide, /标签表\.md/)
 
   // 同名再建一条：文件夹自动加序号，不覆盖。

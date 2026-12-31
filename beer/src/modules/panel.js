@@ -19,9 +19,13 @@ function sessionKey(path) {
   return 'session-' + vaultScope(path)
 }
 
+export async function panelSessionId(ctx, vault) {
+  return (await ctx.state.get(sessionKey(await realpath(vault))))?.sessionId
+}
+
 export const FIXED_TABS = [
   { id: 'home', title: '首页', folder: '内容库' },
-  { id: 'recordings', title: '录音', folder: '内容库/素材' },
+  { id: 'recordings', title: '任务中心', folder: '内容库/素材' },
   { id: 'materials', title: '素材', folder: '内容库/素材' },
   { id: 'topics', title: '选题', folder: '内容库/选题简报' },
   { id: 'unknown', title: '未知之境', folder: '内容库/未知之境' },
@@ -125,7 +129,10 @@ export function register(router, ctx) {
       }
       if (path !== vault) throw new HttpError(409, 'vault_changed', '资料库已更换，请重新打开工作台')
     }
-    await ctx.state.set(sessionKey(await realpath(vault)), { sessionId, workspaceId })
+    const key = sessionKey(await realpath(vault))
+    const old = await ctx.state.get(key)
+    await ctx.state.set(key, { sessionId, workspaceId })
+    if (sessionId !== old?.sessionId) ctx.panelGeneration = (ctx.panelGeneration ?? 0) + 1
     return { sessionId }
   })
 }

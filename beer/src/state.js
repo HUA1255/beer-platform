@@ -1,5 +1,6 @@
 // Beer 自己的非库数据（库位置、会话编号、分页的对话栏状态……），存在配置的数据目录里，
 // 每个键一个 JSON 文件。只在写入时才建目录和文件；读不存在的键返回 undefined。
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -27,11 +28,11 @@ export function createStateStore(dir) {
         throw e
       }
     },
-    async set(key, value) {
+    async set(key, value, { flush = false } = {}) {
       await mkdir(dir, { recursive: true })
       const target = file(key)
-      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(tmp, JSON.stringify(value, null, 2) + '\n')
+      const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`
+      await writeFile(tmp, JSON.stringify(value, null, 2) + '\n', { flush })
       await rename(tmp, target)
     },
   }

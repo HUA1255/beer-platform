@@ -1,13 +1,11 @@
 // 密钥存在 macOS 钥匙串（服务名默认 beer，账号名见 SECRET_NAMES）。
-// 面板的设置弹层可以填写（PUT /api/beer/settings/secrets/:name → set）；终端写法作为备用：
-//   security add-generic-password -U -s beer -a home-api-key -T /usr/bin/security -w
+// 面板的设置弹层可以填写（PUT /api/beer/settings/secrets/:name → set）。
 // 测试里不碰真钥匙串：给 createBeerHandler 传 { get, set } 即可，
 // 或者给 keychainStore 传 securityPath 指向一个假的 security 脚本。
 import { execFile, spawn } from 'node:child_process'
 
 /** Beer 用到的密钥（钥匙串账号名）。 */
 export const SECRET_NAMES = [
-  'home-api-key', // Mac mini 家里服务的访问密钥
   'reminder-api-key', // 云端提醒服务的访问密钥
   'rin-admin-username', // Rin 博客管理员账号（发布时自动登录换令牌）
   'rin-admin-password', // Rin 博客管理员密码
@@ -43,6 +41,11 @@ export function keychainStore(service = 'beer', options = {}) {
       }
       const line = ['add-generic-password', '-U', '-s', quoteArg(service), '-a', quoteArg(name),
         '-T', '/usr/bin/security', '-w', quoteArg(value)].join(' ') + '\n'
+      // Apple SecurityTool/macOS/security.c 的 MAX_LINE_LEN 为 4096。
+      // readline 保留结尾 NUL，超长行的剩余部分会被当成下一条命令。
+      if (Buffer.byteLength(line) > 4095) {
+        return Promise.reject(new Error(`写入钥匙串失败（${name}）：命令过长`))
+      }
       return new Promise((resolve, reject) => {
         const fail = () => reject(new Error(`写入钥匙串失败（${name}）`))
         let child

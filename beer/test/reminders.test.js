@@ -85,17 +85,11 @@ test('参数不对给中文错误', () => {
   assert.throws(() => planReminders([{ title: 'x', eventAt: '周三下午' }], NOW), /写法不对/)
 })
 
-test('建：第一次只复述（日期 + 星期 + 时刻）不调云端；带确认码才建', async t => {
+test('建：直接建好，结果写明日期、星期和时刻', async t => {
   const { ctx, cloud, store } = await setup(t)
 
-  const preview = await createReminders(ctx, { reminders: TWO_INTERVIEWS })
-  assert.equal(cloud.requests.length, 0, '复述阶段不能调云端')
-  assert.match(preview.text, /要建 4 封邮件提醒/)
-  assert.match(preview.text, /11 月 17 日（周二）21:30 \[前一天晚上\] —— 某公司一面（腾讯会议 123-456）（11 月 18 日（周三）14:00）/)
-  assert.match(preview.text, /确认吗/)
-  assert.ok(preview.confirmToken)
-
-  const done = await createReminders(ctx, { reminders: TWO_INTERVIEWS, confirmToken: preview.confirmToken })
+  const done = await createReminders(ctx, { reminders: TWO_INTERVIEWS })
+  assert.match(done.text, /11 月 17 日（周二）21:30 \[前一天晚上\] —— 某公司一面（腾讯会议 123-456）（编号 r1）/)
   assert.equal(store.length, 4)
   assert.equal(cloud.requests[0].headers.authorization, `Bearer ${KEY}`)
   assert.equal(cloud.requests[0].body.due_at, '2026-11-17T21:30:00+08:00')
@@ -105,28 +99,17 @@ test('建：第一次只复述（日期 + 星期 + 时刻）不调云端；带�
   assert.equal(done.created.length, 4)
 })
 
-test('建：内容改了、确认码对不上就不建', async t => {
-  const { ctx, cloud } = await setup(t)
-  const preview = await createReminders(ctx, { reminders: TWO_INTERVIEWS })
-  const changed = [{ ...TWO_INTERVIEWS[0], eventAt: '2026-11-18 15:00' }, TWO_INTERVIEWS[1]]
-  await assert.rejects(createReminders(ctx, { reminders: changed, confirmToken: preview.confirmToken }), /对不上/)
-  await assert.rejects(createReminders(ctx, { reminders: TWO_INTERVIEWS, confirmToken: 'made-up' }), /对不上/)
-  assert.equal(cloud.requests.length, 0)
-})
-
 test('建：连不上云端时明确说没建成，不排队', async t => {
   const beer = await startBeer(t, { config: { reminderApiBase: await deadUrl(t) }, secrets: { 'reminder-api-key': KEY }, now: () => NOW })
-  const preview = await createReminders(beer.context, { reminders: TWO_INTERVIEWS })
   await assert.rejects(
-    createReminders(beer.context, { reminders: TWO_INTERVIEWS, confirmToken: preview.confirmToken }),
+    createReminders(beer.context, { reminders: TWO_INTERVIEWS }),
     e => /没建成/.test(e.message) && e.message.includes(REMINDER_DOWN) && /不会排队/.test(e.message),
   )
 })
 
 test('建：没存密钥时提示去设置里填', async t => {
   const { ctx } = await setup(t, { secrets: {} })
-  const preview = await createReminders(ctx, { reminders: TWO_INTERVIEWS })
-  await assert.rejects(createReminders(ctx, { reminders: TWO_INTERVIEWS, confirmToken: preview.confirmToken }), /reminder-api-key/)
+  await assert.rejects(createReminders(ctx, { reminders: TWO_INTERVIEWS }), /reminder-api-key/)
 })
 
 test('查：列出状态和编号', async t => {
@@ -163,7 +146,7 @@ test('注册三个工具；连不上时工具报中文错误', async t => {
   assert.equal(create.parameters.reminders.items.properties.title.required, true)
   // 宿主的 defineTool 要求嵌套对象明确写 additionalProperties，不写会整个工具注册失败（0.1.18 踩过）
   assert.equal(create.parameters.reminders.items.additionalProperties, false)
-  assert.match(create.description, /两步/)
+  assert.equal(create.parameters.confirmToken, undefined)
   assert.match(create.description, /21:30/)
   await assert.rejects(list.execute({}), e => e.message.startsWith(REMINDER_DOWN))
 })
