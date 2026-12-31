@@ -361,3 +361,10 @@ test('自定义分页：按它的文件夹归属，scope 也能只搜这个分�
   assert.equal(scoped.body.total, 1)
   assert.equal(scoped.body.groups[0].tabId, created.body.id)
 })
+
+test('托管文字稿的时间写在小标题里，也能从那一段开始播放', async t => {
+  const beer = await startBeer(t, { vault: { '内容库/素材/2026-01-01-访谈/transcript.md':
+    '# 访谈\n\n## `00:00:00`\n\n开场\n\n## `00:01:05`\n\n说到鲸落\n' } })
+  const { body } = await beer.api('GET', '/search?q=' + encodeURIComponent('鲸落'))
+  assert.equal(body.groups[0].hits[0].playAt, 65)
+})

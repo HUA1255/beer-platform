@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""通过官方 macOS 应用自带的 dsh 管理 Beer。只把包交给 CLI，不直接改 profile。"""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+
+NAME = "beer-workbench"
+HOME = Path.home()
+PROFILE = Path(os.environ.get("DSH_HOME") or HOME / ".dsh") / "profiles/desktop"
+PACKAGES = HOME / "Library/Application Support/Beer/Packages"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def profile():
+    path = PROFILE / "package.json"
+    require(path.is_file(), "请先打开一次官方 DeepSeek Harness 初始化桌面配置。")
+    data = json.loads(path.read_bytes())
+    require(data.get("name") == "@deepseek-ai/dsh-desktop-runtime", "未识别的桌面配置，已停止。")
+    ref = data.get("dependencies", {}).get(NAME)
+    enabled = NAME in data["dsh"]["profile"]["bundles"]
+    return ref, enabled
+
+
+def inspect_package(path, expected=None):
+    require(path.suffix == ".tgz" and path.is_file(), "请提供存在的 .tgz 安装包")
+    require(path.stat().st_size <= 64 * 1024 * 1024, "安装包过大")
+    raw = path.read_bytes()
+    if expected is not None:
+        require(hashlib.sha256(raw).hexdigest() == expected.lower(), "SHA-256 不一致，未安装。")
+    files = {}
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+        for item in archive:
+            name = item.name
+            if item.isdir() and name == "package":
+                continue
+            require(name.startswith("package/") and not {"", ".", ".."}.intersection(name.split("/")),
+                    "安装包路径无效")
+            if item.isdir():
+                continue
+            relative = name[len("package/"):]
+            total += item.size
+            require(item.isfile() and relative not in files
+                    and total <= 64 * 1024 * 1024, "安装包包含不支持的文件或体积超限")
+            files[relative] = archive.extractfile(item).read()
+    manifest = json.loads(files["package.json"])
+    version = manifest["version"]
+    require(manifest["name"] == NAME and re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version),
+            "只接受带版本号的 beer-workbench 安装包")
+    return version, files, raw
+
+
+def matches(files):
+    root = PROFILE / "node_modules" / NAME
+    return all((root / name).is_file() and (root / name).read_bytes() == content
+               for name, content in files.items())
+
+
+def keep(version, raw):
+    digest = hashlib.sha256(raw).hexdigest()
+    path = PACKAGES / f"{NAME}-{version}-{digest[:16]}.tgz"
+    PACKAGES.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if not path.exists():
+        with path.open("xb") as out:
+            out.write(raw)
+    require(path.read_bytes() == raw, "存档校验失败，未覆盖文件。")
+    return path
+
+
+def running(app):
+    exe = app / "Contents/MacOS/DeepSeek Harness"
+    processes = subprocess.check_output(["/bin/ps", "-axo", "comm="], text=True)
+    return str(exe) in processes.splitlines()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path, nargs="?", help="可信的 Beer .tgz 安装包")
+    parser.add_argument("--app", type=Path, default=Path("/Applications/DeepSeek Harness.app"),
+                        help="官方应用的路径")
+    parser.add_argument("--sha256", help="校验发布方给出的安装包 SHA-256")
+    parser.add_argument("--status", action="store_true", help="只查看已安装版本及启用状态")
+    parser.add_argument("--check", action="store_true", help="仅校验和比较，不安装")
+    parser.add_argument("--wait", action="store_true", help="若应用运行中，等用户退出再升级并重新打开")
+    args = parser.parse_args()
+    if args.status and (args.package or args.check or args.wait or args.sha256):
+        parser.error("--status 不能与安装参数一起使用")
+    if not args.package and not args.status:
+        parser.error("请给出安装包路径，或使用 --status")
+    app = args.app.resolve()
+    cli = app / "Contents/Resources/runtime/cli/bin/dsh"
+    require(cli.is_file(), "找不到桌面版内置 dsh，请用 --app 指定官方应用。")
+    ref, enabled = profile()
+    installed = PROFILE / "node_modules" / NAME / "package.json"
+    current = json.loads(installed.read_bytes())["version"] if installed.is_file() else "未安装"
+    print(f"Beer {current}，{'已启用' if enabled else '未启用'}")
+    if args.status:
+        return
+    runtime = subprocess.check_output([cli, "--version"], text=True).strip()
+    version, files, raw = inspect_package(args.package, args.sha256)
+    print(f"桌面版 {runtime}，目标 Beer {version}，SHA-256 {hashlib.sha256(raw).hexdigest()}")
+    if enabled and ref and matches(files):
+        print("安装内容一致，无需重复安装。")
+        return
+    if args.check:
+        print("目标包校验通过，未安装。" + ("安装前须完全退出应用。" if running(app) else ""))
+        return
+    reopen = running(app)
+    if reopen:
+        require(args.wait, "请先用 ⌘Q 完全退出 DeepSeek Harness，或加 --wait 等待退出。")
+        print("请保存工作后按 ⌘Q 退出 DeepSeek Harness，最多等待 180 秒。", flush=True)
+        deadline = time.monotonic() + 180
+        while running(app):
+            require(time.monotonic() < deadline, "等待退出超时，未安装。")
+            time.sleep(1)
+    require(profile() == (ref, enabled), "等待期间插件配置已变化，请重新检查。")
+    if ref:
+        require(enabled, "Beer 已停用，请先在插件管理器确认是否启用。")
+        require(ref.startswith("file:") and Path(ref[5:]).is_absolute(), "旧版本来源不是本地安装包，请通过插件管理器处理。")
+        old_version, old_files, old_raw = inspect_package(Path(ref[5:]))
+        require(matches(old_files), "当前安装与旧包不一致，请先备份本地修改。")
+        old = keep(old_version, old_raw)
+        print(f"如需回退，退出应用后运行 beer-upgrade {shlex.quote(str(old))}", flush=True)
+    target = keep(version, raw)
+    require(not running(app), "桌面应用已重新打开，未安装。")
+    subprocess.run([cli, "plugin", "--profile", "desktop", "add", "--offline", "--ignore-scripts", target],
+                   check=True)
+    source, active = profile()
+    require(active and source == "file:" + str(target) and matches(files),
+            "安装后校验失败，请核对插件管理器和旧包。")
+    print(f"Beer {version} 已启用，已核对 {len(files)} 个文件。")
+    if reopen:
+        subprocess.run(["/usr/bin/open", app], check=True)
+    else:
+        print("下次打开 DeepSeek Harness 时生效。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        sys.exit(f"beer-upgrade 失败：{error}")

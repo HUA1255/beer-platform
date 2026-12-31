@@ -1,0 +1,26 @@
+{
+  "list": {
+    "items": [
+      {
+        "id": "old",
+        "kind": "recording",
+        "title": "开会 #1.wav",
+        "created_at": "2026-10-01T10:00:00+00:00",
+        "has_audio": true
+      }
+    ],
+    "next_offset": null
+  },
+  "detail": {
+    "id": "old",
+    "kind": "recording",
+    "title": "开会 #1.wav",
+    "created_at": "2026-10-01T10:00:00+00:00",
+    "has_audio": true,
+    "markdown": "旧文字稿",
+    "srt": "旧字幕",
+    "summary": "旧摘要",
+    "note_text": null,
+    "image_text": null
+  }
+}

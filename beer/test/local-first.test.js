@@ -13,22 +13,17 @@ test('空白安装只读本地，无设备故障、预填地址、钥匙串访�
     secrets: { get: async name => { calls.push(name); return 'old-key' } },
   })
   const { body } = await beer.api('GET', '/settings')
-  for (const name of ['homeApiBase', 'reminderApiBase', 'rinApiBase', 'opencodeGoBase']) assert.equal(body.config[name], '')
-  for (const name of ['home', 'reminder', 'rin', 'opencode', 'web', 'autoAdvanceSchedule', 'autoSyncRecordings']) {
+  for (const name of ['reminderApiBase', 'rinApiBase', 'opencodeGoBase']) assert.equal(body.config[name], '')
+  for (const name of ['reminder', 'rin', 'opencode', 'web', 'autoAdvanceSchedule']) {
     assert.equal(body.capabilities[name], false, name)
   }
   const home = await beer.api('GET', '/home?ensure=1')
   assert.equal(home.status, 200)
-  const recordings = await beer.api('GET', '/home/recordings')
-  assert.equal(recordings.status, 200)
-  assert.equal(recordings.body.error, undefined)
   assert.equal(home.body.tasks.unknown.status, 'none')
-  for (const path of ['/unknown?ensure=1', '/materials', '/schedule', '/links/platforms']) {
+  for (const path of ['/unknown?ensure=1', '/materials', '/schedule']) {
     assert.equal((await beer.api('GET', path)).status, 200, path)
   }
-  for (const path of ['/quota', '/machines', '/recordings']) {
-    assert.equal((await beer.api('GET', path)).status, 503, path)
-  }
+  assert.equal((await beer.api('GET', '/quota')).status, 503)
   assert.deepEqual(await listFiles(beer.vault), [])
   assert.deepEqual(calls, [])
 })
@@ -95,7 +90,7 @@ test('只启用邮件，立即生效、重启保留、停用后本地日程仍�
   const after = await beer.restart()
   const caps = (await after.api('GET', '/capabilities')).body
   assert.equal(caps.reminder, true)
-  assert.equal(caps.home, false)
+  assert.equal(caps.home, undefined)
   const saved = await after.api('POST', '/schedule/items', timed)
   assert.deepEqual(saved.body.item.reminderIds, ['r1', 'r2'])
   assert.equal(worker.requests[0].headers.authorization, 'Bearer only-mail')
@@ -109,64 +104,57 @@ test('只启用邮件，立即生效、重启保留、停用后本地日程仍�
 })
 
 test('自动任务仅在本机明确授权的库运行，切库和重启后与服务状态一致', async t => {
-  const home = await startFake(t)
-  const beer = await startBeer(t, { config: { homeApiBase: home.url }, secrets: { 'home-api-key': 'key' } })
+  const beer = await startBeer(t)
   const second = await makeTempDir(t, 'beer-other-')
   const events = []
-  const off = beer.context.onCapabilitiesChanged(c => events.push([c.autoAdvanceSchedule, c.autoSyncRecordings]))
+  const off = beer.context.onCapabilitiesChanged(c => events.push(c.autoAdvanceSchedule))
   const toggle = (name, enabled) => beer.api('PUT', '/settings/services/' + name, { enabled })
   assert.equal((await toggle('autoAdvanceSchedule', true)).status, 200)
-  assert.equal((await toggle('autoSyncRecordings', true)).status, 200)
-  assert.deepEqual(events.at(-1), [true, true])
+  assert.deepEqual(events.at(-1), true)
   await beer.api('PUT', '/vault', { path: second })
-  assert.deepEqual(events.at(-1), [false, false])
+  assert.deepEqual(events.at(-1), false)
   await beer.api('PUT', '/vault', { path: beer.vault })
-  assert.deepEqual(events.at(-1), [true, true])
-  assert.equal((await toggle('home', false)).status, 200)
-  assert.deepEqual(events.at(-1), [true, false])
+  assert.deepEqual(events.at(-1), true)
   off()
   const after = await beer.restart()
   assert.equal((await after.api('GET', '/capabilities')).body.autoAdvanceSchedule, true)
-  assert.equal((await after.api('GET', '/capabilities')).body.autoSyncRecordings, false)
 })
 
 test('更换目标不会复用上一个地址的账号，旧面板不能悄悄写给别的目标，认证请求不跟随重定向', async t => {
   const target = await startFake(t)
   const first = await startFake(t, {
-    'GET /health': () => ({ status: 307, headers: { location: target.url + '/forward' }, raw: Buffer.alloc(0) }),
+    'GET /zen/go/v1/usage': () => ({ status: 307, headers: { location: target.url + '/forward' }, raw: Buffer.alloc(0) }),
   })
   const store = {}
   const beer = await startBeer(t, { secrets: store })
-  const service = '/settings/services/home'
-  const key = '/settings/secrets/home-api-key'
+  const service = '/settings/services/opencode'
+  const key = '/settings/secrets/opencode-go-api-key'
   const setAddress = base => beer.api('PUT', service, { base, enabled: true })
   assert.equal((await setAddress('https://user:pass@example.org')).status, 400)
   assert.equal((await setAddress('https://example.org/?key=unsafe')).status, 400)
   assert.equal((await setAddress('file:///tmp')).status, 400)
   assert.equal((await setAddress(first.url)).status, 200)
   assert.equal((await beer.api('PUT', key, { value: 'first', base: first.url })).status, 200)
-  await beer.api('GET', '/machines')
+  await beer.api('GET', '/quota')
   assert.equal(first.requests[0].headers.authorization, 'Bearer first')
   assert.equal(target.requests.length, 0)
   assert.equal((await setAddress(target.url)).status, 200)
   assert.equal((await beer.api('PUT', key, { value: 'stale', base: first.url })).status, 409)
-  assert.equal((await beer.api('GET', '/settings')).body.secrets['home-api-key'], 'missing')
-  assert.equal((await beer.api('GET', '/machines')).status, 503)
+  assert.equal((await beer.api('GET', '/settings')).body.secrets['opencode-go-api-key'], 'missing')
+  assert.equal((await beer.api('GET', '/quota')).status, 503)
   assert.equal(target.requests.length, 0)
   assert.equal((await beer.api('PUT', key, { value: 'second', base: target.url })).status, 200)
-  await beer.api('GET', '/machines')
+  await beer.api('GET', '/quota')
   assert.equal(target.requests[0].headers.authorization, 'Bearer second')
 })
 
-test('完整连接各自启停，网页提取失败时可保留网址，关停网页不影响平台分发', async t => {
+test('完整连接各自启停，网页提取失败时可保留网址，关停网页后只保存网址', async t => {
   const service = await startFake(t, {
-    'GET /health': () => ({ machines: {} }),
-    'POST /links': (_req, body) => ({ status: 201, body: { id: 'work1', source_url: body.url } }),
     'GET /book': () => ({ raw: Buffer.from('<article>菜谱</article>'), contentType: 'text/html' }),
   })
   const beer = await startBeer(t, { secrets: {} })
   for (const [name, keys] of Object.entries({
-    home: ['home-api-key'], reminder: ['reminder-api-key'], rin: ['rin-admin-username', 'rin-admin-password'],
+    reminder: ['reminder-api-key'], rin: ['rin-admin-username', 'rin-admin-password'],
     opencode: ['opencode-go-api-key'], web: [],
   })) {
     assert.equal((await beer.api('PUT', '/settings/services/' + name, { enabled: true, base: service.url })).status, 200)
@@ -176,7 +164,7 @@ test('完整连接各自启停，网页提取失败时可保留网址，关停�
   }
   const after = await beer.restart()
   const caps = (await after.api('GET', '/capabilities')).body
-  for (const name of ['home', 'reminder', 'rin', 'opencode', 'web']) assert.equal(caps[name], true)
+  for (const name of ['reminder', 'rin', 'opencode', 'web']) assert.equal(caps[name], true)
   const save = url => after.api('POST', '/materials/import/url', { url, saveOnFailure: true })
   assert.equal((await save(service.url + '/book')).body.entry.summary, '菜谱')
   const failed = await save(service.url + '/missing')
@@ -187,8 +175,8 @@ test('完整连接各自启停，网页提取失败时可保留网址，关停�
   const before = service.requests.length
   assert.ok((await save(service.url + '/book')).body.entry.summary.includes(service.url))
   assert.equal(service.requests.length, before)
-  assert.equal((await save('https://youtu.be/sample')).status, 202)
-  assert.equal(service.requests.at(-1).path, '/links')
+  assert.equal((await save('https://youtu.be/sample')).status, 201)
+  assert.equal(service.requests.length, before)
 })
 
 test('没有 Rin 仍可确认成稿、导出已有平台版本、回填发布链接，远程发布入口不能修改状态', async t => {
@@ -213,5 +201,33 @@ test('没有 Rin 仍可确认成稿、导出已有平台版本、回填发布链
   assert.match((await beer.api('POST', '/publish/package', { path, platform })).body.text, /书目/)
   const record = await beer.api('POST', '/publish/record', { path, platform, url: 'https://example.org/link' })
   assert.equal(record.body.status, '已发布')
+  assert.deepEqual(calls, [])
+})
+
+test('升级后忽略旧地址、自动取回和凭据，旧接口无法再提交或获取资料', async t => {
+  const calls = []
+  const base = 'http://retired.invalid'
+  const beer = await startBeer(t, {
+    config: { homeApiBase: base, webCapture: true },
+    fetch: async url => { calls.push(url); throw Error('不应联网') },
+    secrets: { get: async key => { calls.push(key); return 'old-key' } },
+  })
+  await beer.context.state.set('services', { home: { base, enabled: true, ready: true },
+    vaults: { [beer.vault]: { autoSyncRecordings: base } } })
+  const { api } = await beer.restart()
+  const settings = (await api('GET', '/settings')).body
+  assert.doesNotMatch(JSON.stringify(settings), /retired\.invalid|homeApiBase|autoSyncRecordings|home-api-key/)
+  for (const path of ['/settings/services/home', '/settings/services/autoSyncRecordings', '/settings/secrets/home-api-key']) {
+    assert.equal((await api('PUT', path, { base, enabled: true, value: 'old' })).status, 404, path)
+  }
+  for (const path of ['/machines', '/recordings', '/recordings/a/audio', '/link-batches', '/home/recordings']) {
+    assert.equal((await api('GET', path)).status, 404, path)
+  }
+  for (const path of ['/recordings', '/recordings/sync', '/recordings/a/retry', '/unknown/regenerate', '/panel/link-batch']) {
+    assert.equal((await api('POST', path, {})).status, 404, path)
+  }
+  assert.equal((await api('GET', '/home?ensure=1')).status, 200)
+  const saved = await api('POST', '/materials/import/url', { url: 'https://youtu.be/a' })
+  assert.equal(saved.body.entry.type, '链接')
   assert.deepEqual(calls, [])
 })

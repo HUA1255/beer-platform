@@ -1,20 +1,11 @@
 // 首页：把各模块「今天要处理什么」汇总成一次请求，只做汇总，不复制业务逻辑。
-//   GET  /api/beer/home[?ensure=1]        → { date, tasks, schedule, week, rules }
-//        不带 ensure 时只读本地文件和状态，不访问家里，家里慢或断线都不影响首屏。
-//        ensure=1 时今天还没有「未知之境」就向家里提交一篇（模拟每天第一次打开，#92），不等它写完；
-//        出错不让首页 500，tasks.unknown 带 error。
-//   GET  /api/beer/home/recordings        → { online, processing, failedCount, error? }；要等家里，面板单独请求。
 //
 // - tasks.publishPending 复用 articles.readArticles，只取状态「成稿」「已确认」，不读发布记录。
 //   每条带：statusTime（frontmatter 的 状态时间，旧文章退回 modifiedAt）、statusTimeSource、
 //   waitedDays（本机日历日差）、waitedLong（超过 2 天，面板标红）、words（正文字数）、
 //   platforms（各平台版本「已生成 / 未生成 / 待发」）和 action（confirm / publish）。
 // - tasks.writing 同样复用 readArticles，只取状态「选题」「草稿」——首页「正在写」用。
-// - tasks.unknown 复用 unknown.peekUnknown（ensure 时 todayUnknown）：今天的「未知之境」{ path, exists, title, status, error }；
-//   status 是 ready（文件在）/ running（在写）/ failed（没写成，error 是原因）/ none（还没开始）。
-//   首页先渲染 GET /home，再异步 GET /home?ensure=1：ensure 慢或失败都不挡首屏。
 // - tasks.editConflicts 读 library.readEditConflicts 的最近几条（保存冲突时留下的记录）。
-// - /home/recordings 复用 recordings.recordingSummary；家里连不上时 online: false + error，仍是 200。
 // - week 从本周一（本机时区）起算，比较到「天」：
 //     materials：素材条目路径里的日期（`内容库/素材/YYYY-MM-DD-…`），没有日期前缀时按修改时间；
 //     drafts / published：文章当前状态是「成稿」/「已发布」，且文件修改时间在本周
@@ -24,10 +15,9 @@ import { PUBLISHABLE_STATUSES } from './publish.js'
 import { STATUS_CONFIRMED, STATUS_DRAFT, STATUS_FINAL, STATUS_PUBLISHED, STATUS_TOPIC, readArticles } from './articles.js'
 import { listMaterialEntries } from './materials.js'
 import { listFolder, readEditConflicts } from './library.js'
-import { recordingSummary } from './recordings.js'
 import { ruleSummary } from './rules.js'
 import { scheduleSummary } from './schedule.js'
-import { peekUnknown, todayUnknown } from './unknown.js'
+import { snapshot as localEssay } from './unknown.js'
 import { PLATFORMS } from '../platform-versions.js'
 import { localDate } from '../dates.js'
 
@@ -50,16 +40,14 @@ export function writingProgress(status) {
 }
 
 export function register(router, ctx) {
-  router.get('/home', async req => home(ctx, { ensure: req.query.get('ensure') === '1' }))
-  router.get('/home/recordings', async () => ctx.capabilities.home
-    ? recordingSummary(ctx) : { enabled: false, processing: [], failedCount: 0 })
+  router.get('/home', () => home(ctx))
 }
 
-async function home(ctx, { ensure = false } = {}) {
+async function home(ctx) {
   const now = ctx.now()
   const [articles, unknown, materials, editConflicts, rules, schedule] = await Promise.all([
     readArticles(ctx),
-    unknownForHome(ctx, ensure),
+    unknownForHome(ctx),
     listMaterialEntries(ctx),
     readEditConflicts(ctx),
     ruleSummary(ctx),
@@ -69,6 +57,7 @@ async function home(ctx, { ensure = false } = {}) {
   const publishPending = await Promise.all(pending.map(article => publishTask(ctx, article, now)))
   return {
     date: localDate(now),
+    catalog: ctx.services.catalog.view,
     tasks: {
       publishPending,
       writing: articles
@@ -129,28 +118,20 @@ function localDayNumber(date) {
   return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
 }
 
-/**
- * 首页的「今天的未知之境」：ensure=1 时当天没有就开始写（不等写完）。
- * 家里连不上、密钥读不出等都不让首页 500，返回 failed 和原因让面板提示。
- */
-async function unknownForHome(ctx, ensure) {
+async function unknownForHome(ctx) {
   const date = localDate(ctx.now())
   let state
   try {
-    state = await (ensure ? todayUnknown(ctx, { ensure }) : peekUnknown(ctx))
+    state = await localEssay(ctx)
   } catch (e) {
     return { path: `内容库/未知之境/${date}.md`, exists: false, title: null, status: 'failed', error: e?.message ?? String(e) }
   }
-  const job = state.job && state.job.date === date ? state.job : null
-  const status = job?.status === 'running' ? 'running'
-    : state.exists ? 'ready'
-      : job?.status === 'failed' ? 'failed' : 'none'
   return {
     path: state.path,
     exists: state.exists,
     title: state.essay?.title ?? null,
-    status,
-    ...(status === 'failed' ? { error: job?.error ?? '没写成' } : {}),
+    status: state.exists ? 'ready' : 'none',
+    ...(state.run ? { run: state.run } : {}),
   }
 }
 

@@ -1,0 +1,28 @@
+{
+  "audio.transcribe": {
+    "data_use": [
+      {"material": "audio", "destination": "家庭语音服务"},
+      {"material": "audio", "destination": "家庭 NAS（录音原件）"}
+    ],
+    "disclosures": [
+      {"material": "audio", "destination": "家庭语音服务"},
+      {"material": "audio", "destination": "家庭 NAS（录音原件）"}
+    ]
+  },
+  "meeting.minutes": {
+    "data_use": [
+      {"material": "audio", "destination": "家庭语音服务"},
+      {"material": "transcript.md", "destination": "OpenCode Go / example/a"},
+      {"material": "audio", "destination": "家庭 NAS（录音原件）"}
+    ],
+    "disclosures": [
+      {"material": "audio", "destination": "家庭语音服务"},
+      {"material": "transcript.md", "destination": "OpenCode Go / example/a"},
+      {"material": "audio", "destination": "家庭 NAS（录音原件）"}
+    ]
+  },
+  "upload_failure": {
+    "status": 503,
+    "body": {"code": "ARCHIVE_UNAVAILABLE", "retryable": true}
+  }
+}

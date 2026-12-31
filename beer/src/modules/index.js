@@ -7,8 +7,10 @@ import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as library from './library.js'
 import * as quota from './quota.js'
-import * as recordings from './recordings.js'
-import * as audio from './audio.js'
+import { registerManagedTranscriptions } from './managed-transcriptions.js'
+import * as history from './managed-history.js'
+import * as originals from './managed-originals.js'
+import * as managedTasks from './managed-tasks.js'
 import * as trash from './trash.js'
 import * as search from './search.js'
 import * as articles from './articles.js'
@@ -22,7 +24,6 @@ import * as publishPackages from './publish-packages.js'
 import * as rules from './rules.js'
 import * as home from './home.js'
 import * as schedule from './schedule.js'
-import * as scheduleTools from './schedule-tools.js'
 import * as clientAssets from './client-assets.js'
 
 export const modules = [
@@ -31,8 +32,10 @@ export const modules = [
   settings.register,
   library.register,
   quota.register,
-  recordings.register,
-  audio.register,
+  registerManagedTranscriptions,
+  managedTasks.register,
+  history.register,
+  originals.register,
   trash.register,
   search.register,
   articles.register,
@@ -46,6 +49,5 @@ export const modules = [
   rules.register,
   home.register,
   schedule.register,
-  scheduleTools.registerPendingScheduleRoutes,
   clientAssets.register,
 ]

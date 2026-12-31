@@ -9,8 +9,9 @@
 // 素材条目 = `内容库/素材/<日期>-<名称>/index.md`，也认直接放在 `内容库/素材/` 下的 *.md。
 // `标签表.md` 是唯一的标签来源：一行一个 `- 标签名`，可以带 `#` 说明标题；Beer 只重写
 // `## 标签` 标题下面那段列表，文件其余部分原样保留。文件不存在时用默认 10 个标签。
+import { createHash } from 'node:crypto'
 import { HttpError, reply } from '../http/router.js'
-import { createEntry, createNote, listFolder, parseFrontmatter, readNote, writeNote } from './library.js'
+import { createEntry, createNote, listFolder, parseFrontmatter, readNote, saveNote, writeNote } from './library.js'
 import { localDate } from '../dates.js'
 import { moveToTrash } from './trash.js'
 
@@ -32,7 +33,7 @@ const MAX_TAG_LENGTH = 40
 
 export function register(router, ctx) {
   router.get('/materials', async req => {
-    const [entries, tags] = await Promise.all([collectEntries(ctx), readTags(ctx)])
+    const [entries, tags, notice] = await Promise.all([collectEntries(ctx), readTags(ctx), updateGuide(ctx)])
     const type = req.query.get('type')?.trim() ?? ''
     const tag = req.query.get('tag')?.trim() ?? ''
     const status = req.query.get('status')?.trim() ?? ''
@@ -43,6 +44,7 @@ export function register(router, ctx) {
       types: typesOf(entries),
       tags,
       statuses: statusesOf(entries),
+      notice,
     }
   })
 
@@ -69,8 +71,10 @@ export function register(router, ctx) {
 
   // 第一次打开素材页时建出 标签表.md / 说明.md，让 AI 整理素材前有东西可读；已有的文件不动。
   router.post('/materials/init', async () => {
-    const tags = await ensureMaterialsInit(ctx)
-    return { folder: MATERIALS_FOLDER, tagsPath: TAGS_PATH, guidePath: GUIDE_PATH, tags }
+    const tags = await readTags(ctx)
+    await writeTagTableIfMissing(ctx, tags)
+    const notice = await ensureGuide(ctx)
+    return { folder: MATERIALS_FOLDER, tagsPath: TAGS_PATH, guidePath: GUIDE_PATH, tags, notice }
   })
 
   // 删除一条素材（#75）：path 是列表里的 entry.path，整个条目移到回收站，之后能恢复。
@@ -204,7 +208,10 @@ function firstBodyHeading(body) {
 function bodySummary(body) {
   // 标题和小标题整行去掉（#79）：摘要正文常以「## 一句话概括」开头，卡片上不该出现这几个字。
   const text = body
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/^\s*#{1,6}\s+.*$/gm, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/^(?:\[[^\]]*\]\([^)]*\)[ \t·]*)+$/gm, '')
     .replace(/^\s*(?:[-*+]|\d+\.|>)\s+/gm, '')
     .replace(/(\*\*|__)(.+?)\1/g, '$2')
     .replace(/\s+/g, ' ')
@@ -365,8 +372,33 @@ async function ensureGuide(ctx) {
     await createNote(ctx, GUIDE_PATH, GUIDE_TEXT)
   } catch (e) {
     if (e.code !== 'file_exists') throw e
+    return updateGuide(ctx)
   }
 }
+
+async function updateGuide(ctx) {
+  const current = await readNote(ctx, GUIDE_PATH).catch(e => { if (e.code !== 'not_found') throw e })
+  if (!current) return
+  const text = current.content.replace(/\r\n?/g, '\n')
+  if (text === GUIDE_TEXT) return
+  // 从没改过的旧版直接换新。改过的不动，只在还留着过时说明时提示。
+  if (OLD_GUIDES.has(createHash('sha256').update(text).digest('hex'))) {
+    await saveNote(ctx, GUIDE_PATH, GUIDE_TEXT, current.version)
+  } else if (/平台链接仅保存网址|「整理链接」。试算/.test(text)) return '说明.md 里有过时的链接处理说明，你改过这个文件，所以没有自动更新。'
+}
+
+// 历次发布的说明文本。
+const OLD_GUIDES = new Set([
+  'faee80eea8e309eb62e5024af0353eb0d62a407cfb93ea21964a1944b945a31e',
+  '236afb205ec6811a3b7520a3746e2850765c9881ef1d97aec88e8026b6728ce2',
+  '4cac99eaa909326014857c914ffa77888e26a920e4a24ccdeb1278abbf4bb9fe',
+  'c17a871ffb7f928dac9b0ecf823b4a8bf7c8d6d01797587139b6c1196b08dfc4',
+  '16e530a25049ecba016fd9294fa14cc095df9d4c9067c8bdb8f28d98912fdb6b',
+  'c550e8ef3d425afc10656b2c127c94d98fee6eb0891a12e6b3a423fbe60f5442',
+  'f8af547556ed455db5309041099e04d45b42ccbeda3794df981cd966cbe47bd6',
+  '613425abcc2b393a10c1690b19cbc34ccb84bbd29a6eaa326ed8c3a2ce880162',
+  'cb467b4508c7512ffce99b6a8745781a78d35f767ba017cd80a63c3e10253f2b',
+])
 
 function tagTableTemplate(tags) {
   return [
@@ -477,7 +509,7 @@ const GUIDE_TEXT = [
   '',
   '每条素材是一个文件夹 `素材/<日期>-<名称>/`，里面的 `index.md` 开头写属性，正文是摘要或摘录。',
   '也可以直接放在 `素材/` 下，写成一个 `*.md` 文件。',
-  '录音条目还会有 `transcript.md`（文字稿）和字幕文件；图片、PDF 的原件和 `index.md` 放在同一个文件夹，',
+  '录音条目还会有 `transcript.md`（文字稿）和可选的字幕文件；图片、PDF 的原件和 `index.md` 放在同一个文件夹，',
   '并在属性里用 `原件:` 写原文件名。',
   '',
   '## 开头属性',
@@ -506,19 +538,15 @@ const GUIDE_TEXT = [
   '',
   '## 支持的来源',
   '',
-  '- 链接：文章抓正文；Vimeo、抖音等视频站只保存页面标题和简介，不抓正文',
-  '- 视频：B 站、YouTube 的视频，X 只有视频的帖子，知乎视频（zvideo），小红书视频笔记的链接交给家里转写（小红书可以粘整段分享文字），',
-  '  默认本地转录；用户明确要平台字幕时才用字幕（只有 B 站、YouTube 有，没有字幕自动改走本地转录），进度在录音分页；',
-  '  完成后写成条目，正文是摘要，带 `transcript.md`（全文）和 `transcript.srt`，来源写原链接，`来源平台` 写平台中文名，`文字来源` 写本地转录 / 平台字幕 / 平台自动字幕；',
-  '- 图文：小红书图文笔记（包括实况图，以及带视频的混合笔记）、公众号文章、X 的图文帖和长文交给家里抓正文和原图、',
-  '  读出图上的文字、生成摘要，写成条目：正文是摘要，带 `原文.md`（正文加图上文字；公众号、X 的正文是 Markdown，',
-  '  配图换成条目里的原图）和原图（`01.jpg` 等），带视频的另有 `transcript.md`；',
-  '  属性写 `来源`（原链接）、`来源平台`（小红书、公众号或 X）、`作者`、`发布时间`，公众号写 `公众号`（公众号名称），',
-  '  X 写 `用户名`，小红书写 `话题`（不进标签表）；`点赞` `收藏` `评论` `分享`（抓取时的数，有哪项写哪项）、`摘要类型`',
+  '- 图文：公众号文章、小红书笔记和 X 帖子的链接在任务中心提交，正文和原图会一起保存',
+  '- 视频：B 站、YouTube、知乎视频的链接，以及带视频的小红书笔记和 X 帖子，在任务中心提交后转写成 `transcript.md`',
+  '- 具体能处理哪些网站，以任务中心提交时的识别结果为准',
+  '- 普通网页：开启网页采集后可提取正文或简介，没开启时只保存网址',
   '- 图片：原文件放进条目文件夹，正文写文字识别结果或摘要；识别不出文字的扫描件只存原文件',
   '- PDF：同图片，原文件和 `index.md` 放在一起',
   '- 文字：把粘贴或口述的文字直接写进正文',
-  '- 录音：由录音分页转写后写成条目，带 `transcript.md`',
+  '- 录音和本机视频：在任务中心选文件提交，完成后入库，带 `transcript.md`',
+  '- 摘要：提交时勾选，入库后写进 `summary.md` 和 `index.md` 的「摘要」一段。改过的摘要不会被覆盖',
   '',
   '## 标签表',
   '',

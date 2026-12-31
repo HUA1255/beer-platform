@@ -5,6 +5,7 @@ import { createStateStore } from './state.js'
 import { Config } from './config.js'
 import { createServices } from './services.js'
 import { inPanelVault } from './modules/vault.js'
+import { createDeliveries } from './modules/managed-deliveries.js'
 import { modules } from './modules/index.js'
 
 export const API_PREFIX = '/api/beer'
@@ -22,8 +23,8 @@ export const API_PREFIX = '/api/beer'
 export function createBeerContext(deps) {
   const config = Config(deps?.config ?? {}) // 补默认值，不合法时直接抛错
   const state = createStateStore(config.root)
-  const services = createServices(config, deps.secrets, state)
-  return {
+  const services = createServices(config, deps.secrets, state, deps)
+  const context = {
     config,
     services,
     get capabilities() { return services.capabilities },
@@ -34,6 +35,8 @@ export function createBeerContext(deps) {
     lookup: deps.lookup,
     state,
   }
+  services.deliveries = createDeliveries(context)
+  return context
 }
 
 /**

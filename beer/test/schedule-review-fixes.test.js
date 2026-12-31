@@ -2,9 +2,7 @@
 // - AI 工具完成日程走和 HTTP 勾选相同的语义（重复下一条、父事项自动完成、幂等）；
 // - 月历按事件日 / 截止日分别标点（详细规则在 schedule-calendar.test.js）；
 // - 云端 DELETE 失败时保留旧提醒编号，不建新提醒；
-// - 待确认卡片由服务端算提醒文案、带地点；
-// - 「改一下」先忽略旧识别结果，旧版本不能再被接受；
-// - 复述带子步骤预估和父预估；时长统一用 schedule.js 的解析器；
+// - 工具结果带子步骤预估和父预估；时长统一用 schedule.js 的解析器；
 // - /home 「正在写」带粗略进度。
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,7 +18,6 @@ import {
   createScheduleItems,
   updateScheduleItem,
   completeScheduleItem,
-  listPendingSchedules,
 } from '../src/modules/schedule-tools.js'
 import { startBeer, startFake } from './helpers/beer.js'
 
@@ -45,15 +42,9 @@ async function readSchedule(beer) {
   return readFile(join(beer.vault, SCHEDULE), 'utf8')
 }
 
-async function pendingEntries(beer) {
-  const res = await beer.api('GET', '/schedule/pending')
-  assert.equal(res.status, 200)
-  return res.body.entries
-}
-
 // ---- 1. AI 完成日程和 HTTP 勾选同语义 ----
 
-test('AI 完成每周重复事项：生成下一条，结果带 generated，两步确认仍然有效', async t => {
+test('AI 完成每周重复事项：生成下一条，结果带 generated', async t => {
   const beer = await startBeer(t, {
     vault: {
       [SCHEDULE]: lines(
@@ -63,14 +54,7 @@ test('AI 完成每周重复事项：生成下一条，结果带 generated，两�
     now: NOW,
   })
 
-  const preview = await completeScheduleItem(beer.context, { id: 'weekly' })
-  assert.match(preview.text, /标记为已完成/)
-  assert.match(preview.text, /确认吗/)
-  assert.equal(await readSchedule(beer), lines(
-    line({ title: '整理本周素材', beer: 'id=weekly src=对话', tasks: '🔁 every week on Sunday 📅 2026-11-15' }),
-  ), '复述阶段不能写文件')
-
-  const done = await completeScheduleItem(beer.context, { id: 'weekly', confirmToken: preview.confirmToken })
+  const done = await completeScheduleItem(beer.context, { id: 'weekly' })
   assert.match(done.text, /已完成/)
   assert.match(done.text, /下一条/)
   assert.equal(done.generated.due, '2026-11-22')
@@ -93,8 +77,7 @@ test('AI 完成最后一步子步骤：父事项自动完成，结果带 autoCom
     now: NOW,
   })
 
-  const preview = await completeScheduleItem(beer.context, { id: 'step2' })
-  const done = await completeScheduleItem(beer.context, { id: 'step2', confirmToken: preview.confirmToken })
+  const done = await completeScheduleItem(beer.context, { id: 'step2' })
 
   assert.deepEqual(done.autoCompleted.map(item => item.id), ['video'])
   assert.match(done.text, /自动完成/)
@@ -226,8 +209,7 @@ test('改日程云端 DELETE 500：旧提醒编号保留在文件里，不 POST 
   })
 
   const changes = { time: '10:00', endTime: '11:00' }
-  const preview = await updateScheduleItem(beer.context, { id: 'a1', changes })
-  const failed = await updateScheduleItem(beer.context, { id: 'a1', changes, confirmToken: preview.confirmToken })
+  const failed = await updateScheduleItem(beer.context, { id: 'a1', changes })
 
   assert.match(failed.reminderError, /提醒没改成/)
   assert.equal(store.length, 0, '旧提醒没删掉时不能建新提醒')
@@ -239,9 +221,8 @@ test('改日程云端 DELETE 500：旧提醒编号保留在文件里，不 POST 
   // 下一次改成功：旧编号被取消，新提醒编号写回。
   deleteFails = false
   const retryChanges = { title: '某公司终面' }
-  const retryPreview = await updateScheduleItem(beer.context, { id: 'a1', changes: retryChanges })
   const retried = await updateScheduleItem(beer.context, {
-    id: 'a1', changes: retryChanges, confirmToken: retryPreview.confirmToken,
+    id: 'a1', changes: retryChanges,
   })
 
   assert.equal(retried.reminderError, null)
@@ -251,33 +232,9 @@ test('改日程云端 DELETE 500：旧提醒编号保留在文件里，不 POST 
   assert.doesNotMatch(afterRetry, /old1|old2/)
 })
 
-// ---- 4. 待确认卡片的提醒文案由服务端算 ----
+// ---- 5. 地点：schema、文件 loc= 和工具结果 ----
 
-test('待确认卡片：默认提醒显示下一次提醒时刻，30m 带具体时刻，off 不显示', async t => {
-  const beer = await startBeer(t, {
-    vault: {}, now: NOW,
-    config: { reminderApiBase: 'https://mail.test' }, secrets: { 'reminder-api-key': 'mail' },
-  })
-  const items = [
-    { title: '默认提醒', due: '2026-11-18', time: '14:00' },
-    { title: '提前提醒', due: '2026-11-18', time: '14:00', remind: '30m' },
-    { title: '不提醒', due: '2026-11-18', time: '14:00', remind: 'off' },
-    { title: '没有时刻', due: '2026-11-20' },
-  ]
-  await createScheduleItems(beer.context, { items })
-
-  const entries = await pendingEntries(beer)
-  const byTitle = Object.fromEntries(entries[0].items.map(item => [item.title, item]))
-  // 现在 11-12 10:00：下一封默认提醒是 11-17 21:30（前一天晚上）。
-  assert.equal(byTitle['默认提醒'].reminderLabel, '21:30 邮件提醒')
-  assert.equal(byTitle['提前提醒'].reminderLabel, '提前 30 分钟（13:30）')
-  assert.equal(byTitle['不提醒'].reminderLabel, null)
-  assert.equal(byTitle['没有时刻'].reminderLabel, null)
-})
-
-// ---- 5. 待确认地点：schema、文件 loc=、卡片和复述 ----
-
-test('地点：接受 AI 工具的 location，写进 percent-encoded loc=，读回并出现在复述和待确认数据里', async t => {
+test('地点：接受 AI 工具的 location，写进 percent-encoded loc=，读回并出现在工具结果里', async t => {
   const location = '上海市浦东新区张江 1 号楼（3 层会议室）'
   const items = [{
     title: '某公司终面', due: '2026-11-18', time: '14:00', endTime: '15:00',
@@ -285,13 +242,9 @@ test('地点：接受 AI 工具的 location，写进 percent-encoded loc=，读�
   }]
   const beer = await startBeer(t, { vault: {}, now: NOW })
 
-  const preview = await createScheduleItems(beer.context, { items })
-  assert.match(preview.text, new RegExp('地点 ' + location.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  const done = await createScheduleItems(beer.context, { items })
+  assert.match(done.text, new RegExp('地点 ' + location.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
 
-  const entries = await pendingEntries(beer)
-  assert.equal(entries[0].items[0].location, location, '待确认卡片数据带 location')
-
-  const done = await createScheduleItems(beer.context, { items, confirmToken: preview.confirmToken })
   const content = await readSchedule(beer)
   assert.match(content, / loc=%E4%B8%8A%E6%B5%B7/, '地点写成 percent-encoded 的 loc=')
   assert.doesNotMatch(content, /loc=上海市/, 'loc= 里不能有原始空格 / 中文')
@@ -302,13 +255,10 @@ test('地点：接受 AI 工具的 location，写进 percent-encoded loc=，读�
 
   // update 也能改地点（location 不触发提醒重建），文件里替换成新的 loc=。
   const nextLocation = '线上（腾讯会议 123-456）'
-  const updatePreview = await updateScheduleItem(beer.context, {
+  const change = await updateScheduleItem(beer.context, {
     id: done.created[0].id, changes: { location: nextLocation },
   })
-  assert.match(updatePreview.text, /地点 线上/)
-  await updateScheduleItem(beer.context, {
-    id: done.created[0].id, changes: { location: nextLocation }, confirmToken: updatePreview.confirmToken,
-  })
+  assert.match(change.text, /地点 线上/)
   assert.equal((await beer.api('GET', '/schedule')).body.items[0].location, nextLocation)
   const updated = await readSchedule(beer)
   assert.match(updated, /loc=%E7%BA%BF%E4%B8%8A/)
@@ -326,30 +276,6 @@ test('地点：AI 工具 create / update 的 schema 都接受 location，嵌套�
   assert.equal(update.parameters.changes.properties.location.type, 'string')
   assert.equal(create.parameters.items.items.additionalProperties, false)
   assert.equal(update.parameters.changes.additionalProperties, false)
-})
-
-// ---- 6. 「改一下」先忽略旧待确认，旧版本不能再被接受 ----
-
-test('改一下：忽略旧识别结果后重新预览，旧版本不能被接受，新版本是全新条目', async t => {
-  const beer = await startBeer(t, { vault: {}, now: NOW })
-
-  await createScheduleItems(beer.context, { items: [{ title: '旧版本', due: '2026-11-18', time: '14:00' }] })
-  const [oldEntry] = await pendingEntries(beer)
-  assert.ok(oldEntry)
-
-  const dismissed = await beer.api('POST', '/schedule/pending/dismiss', { id: oldEntry.id })
-  assert.equal(dismissed.status, 200)
-  assert.deepEqual(await pendingEntries(beer), [], '改一下先把旧条目从待确认状态移除')
-
-  await createScheduleItems(beer.context, { items: [{ title: '新版本', due: '2026-11-19', time: '10:00' }] })
-  const [newEntry] = await pendingEntries(beer)
-  assert.ok(newEntry)
-  assert.notEqual(newEntry.id, oldEntry.id)
-  assert.equal(newEntry.items[0].title, '新版本')
-
-  const staleAccept = await beer.api('POST', '/schedule/pending/accept', { id: oldEntry.id })
-  assert.equal(staleAccept.status, 404, '旧版本已经删除，不能再被接受')
-  assert.equal((await pendingEntries(beer)).length, 1, '旧版本没有复活')
 })
 
 // ---- 7. 复述包含子步骤预估和父预估 ----

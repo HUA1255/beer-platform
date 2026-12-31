@@ -5,6 +5,16 @@ import { SECRET_NAMES } from '../secrets.js'
 import { RIN_SECRET_NAMES, forgetRinSession } from './publish.js'
 
 export function register(router, ctx) {
+  router.post('/settings/managed/start', async req => ctx.services.managed.start(await req.json()))
+  router.post('/settings/managed/poll', async req => {
+    const result = await ctx.services.managed.poll(await req.json())
+    // 配对完马上打开自动存入，不等下一轮。
+    if (result.state === 'paired') ctx.services.refresh()
+    return result
+  })
+  router.post('/settings/managed/check', async req => ctx.services.managed.check(await req.json()))
+  router.post('/settings/managed/forget', async req => ctx.services.managed.forget(await req.json()))
+  router.post('/settings/managed/catalog', () => ctx.services.catalog.refresh())
   router.get('/capabilities', async () => ctx.capabilities)
   router.put('/settings/services/:name', async req => {
     await ctx.services.configure(req.params.name, await req.json() ?? {})
@@ -16,7 +26,7 @@ export function register(router, ctx) {
     const config = {}
     for (const key of PUBLIC_CONFIG_KEYS) config[key] = ctx.config[key]
     const pairs = await Promise.all(SECRET_NAMES.map(async key => [key, await ctx.services.status(key)]))
-    return { config, capabilities: ctx.capabilities, enabled: ctx.services.enabled, secrets: Object.fromEntries(pairs) }
+    return { config, managed: await ctx.services.managed.status(), capabilities: ctx.capabilities, enabled: ctx.services.enabled, secrets: Object.fromEntries(pairs) }
   })
 
   router.put('/settings/secrets/:name', async req => {

@@ -1,26 +1,82 @@
-// 搜索：每次请求直接扫库，不建持久索引（库只有几千个文件；中文按子串匹配）。
+// 搜索：正文缓存在内存里，每次请求先核对全库文件，只重读变过的（中文按子串匹配）。
+// 缓存不写磁盘，按资料库隔离；核对出意外错误时回退到直接扫库。读取和核对见 search-cache.js。
 //   GET /api/beer/search?q=<查询>&includeTrash=1&scope=<tabId>
 //   → { query, total, groups: [{ tabId, title, hits: [{ path, name, title, kind, snippet,
 //        highlights: [{ start, end }], matchedIn, tabId, playAt? }] }] }
+//   POST /api/beer/search/rebuild → { files, ms }  清掉缓存，重新读一遍全库（不含 .trash）
 // 支持条件：`#标签`（frontmatter 标签列表或正文里的 #标签）、`状态:成稿`、`类型:链接`，
 // 可和普通关键词混用，其余词按 AND 子串匹配（大小写不敏感）。默认不搜 `.trash`。
 // 分页归属按 panel.js 的分页文件夹做最长前缀匹配，不属于任何分页的归到首页。
 // 文字稿（transcript.md）里带时间点的行解析出秒数放到 playAt，供面板从那句开始播放。
-import { listFolder, parseFrontmatter, readNote } from './library.js'
+import { parseFrontmatter } from './library.js'
 import { HttpError } from '../http/router.js'
 import { listTabs } from './panel.js'
+import { createCache, isVaultError, scanNotes } from './search-cache.js'
+import { resolveVault, runInVault } from './vault.js'
 
-const MAX_DEPTH = 24
 const SNIPPET_LIMIT = 120
 const SNIPPET_LEAD = 40
 const MAX_HIGHLIGHTS = 50
 
 export function register(router, ctx) {
   router.get('/search', async req => search(ctx, req.query))
+  router.post('/search/rebuild', async () => rebuild(ctx))
+}
+
+const caches = new WeakMap() // ctx → 当前资料库的缓存，换库就换一份
+
+function cacheFor(ctx, root) {
+  let cache = caches.get(ctx)
+  if (cache?.root !== root) {
+    cache = createCache(ctx, root, parseNote)
+    caches.set(ctx, cache)
+  }
+  return cache
+}
+
+/** 整个操作绑定在开始时的资料库上，中途换了库就抛 409 vault_changed，不返回混着的结果。 */
+async function inCurrentVault(ctx, action) {
+  const root = await resolveVault(ctx)
+  return runInVault(root, async () => {
+    const result = await action(root)
+    await resolveVault(ctx)
+    return result
+  })
 }
 
 /** 执行一次搜索。query 是 URLSearchParams。 */
 export async function search(ctx, query) {
+  return runSearch(ctx, query, async (root, roots) => {
+    try {
+      return await cacheFor(ctx, root).load(roots)
+    } catch (e) {
+      if (isVaultError(e)) throw e
+      return scanNotes(ctx, roots, parseNote)
+    }
+  })
+}
+
+/** 不用缓存，直接扫库搜一次。结果和 search 相同，用于对照。 */
+export async function scanSearch(ctx, query) {
+  return runSearch(ctx, query, (_root, roots) => scanNotes(ctx, roots, parseNote))
+}
+
+async function rebuild(ctx) {
+  return inCurrentVault(ctx, async root => {
+    const startedAt = performance.now()
+    caches.delete(ctx)
+    let notes
+    try {
+      notes = await cacheFor(ctx, root).load([''])
+    } catch (e) {
+      if (isVaultError(e)) throw e
+      throw new HttpError(500, 'search_rebuild_failed', '没能读完整个资料库，搜索会改为直接扫库，请稍后重试')
+    }
+    return { files: notes.length, ms: Math.round(performance.now() - startedAt) }
+  })
+}
+
+async function runSearch(ctx, query, load) {
   const raw = query.get('q') ?? ''
   const text = raw.trim()
   if (!text) return { query: text, total: 0, groups: [] }
@@ -32,14 +88,8 @@ export async function search(ctx, query) {
   const roots = searchRoots(tabs, scope, includeTrash)
 
   const hits = []
-  for (const path of await collectMarkdown(ctx, roots)) {
-    let note
-    try {
-      note = await readNote(ctx, path)
-    } catch {
-      continue // 扫描期间被删掉 / 读不了的文件跳过，不让一次搜索整个失败
-    }
-    const hit = matchFile({ path, content: note.content, terms, tabs })
+  for (const { path, note } of await inCurrentVault(ctx, root => load(root, roots))) {
+    const hit = matchNote({ path, note, terms, tabs })
     if (hit) hits.push(hit)
   }
 
@@ -48,7 +98,8 @@ export async function search(ctx, query) {
     const inTab = hits.filter(hit => hit.tabId === tab.id)
     if (!inTab.length) continue
     inTab.sort(compareHits)
-    groups.push({ tabId: tab.id, title: tab.title, hits: inTab })
+    // 任务中心没有自己的文件，归在这里的都是文字稿。
+    groups.push({ tabId: tab.id, title: tab.id === 'recordings' ? '文字稿' : tab.title, hits: inTab })
   }
   return { query: text, total: hits.length, groups }
 }
@@ -80,34 +131,17 @@ function searchRoots(tabs, scope, includeTrash) {
   return includeTrash ? ['', '.trash'] : ['']
 }
 
-/** 递归收集库里的 Markdown 相对路径（listFolder 已跳过 `.` 开头的隐藏项）。 */
-async function collectMarkdown(ctx, roots) {
-  const files = []
-  const stack = roots.map(root => ({ dir: root, depth: 0 }))
-  while (stack.length) {
-    const { dir, depth } = stack.pop()
-    if (depth > MAX_DEPTH) continue
-    let listing
-    try {
-      listing = await listFolder(ctx, dir)
-    } catch {
-      continue
-    }
-    if (!listing.exists) continue
-    for (const entry of listing.entries) {
-      if (entry.kind === 'folder') stack.push({ dir: entry.path, depth: depth + 1 })
-      else if (/\.md$/i.test(entry.name)) files.push(entry.path)
-    }
-  }
-  return files.sort()
-}
-
-/** 一个文件最多算一条命中；所有条件都满足才算。 */
-function matchFile({ path, content, terms, tabs }) {
+/** 解析一篇笔记，留下匹配要用的字段；结果会进缓存，不能改。 */
+function parseNote(path, content) {
   // 开头属性交给 library.parseFrontmatter 解析；正文按 LF 归一后再匹配。
   const { attributes, body } = parseFrontmatter(content.replace(/\r\n?/g, '\n'))
   const title = titleOf(path, attributes, body)
-  const fields = noteFields(path, attributes, body, title)
+  return { title, fields: noteFields(path, attributes, body, title) }
+}
+
+/** 一个文件最多算一条命中；所有条件都满足才算。 */
+function matchNote({ path, note: { title, fields }, terms, tabs }) {
+  const { body } = fields
   const matchedIn = new Set()
   for (const term of terms) {
     const where = matchTerm(term, fields)
@@ -131,7 +165,7 @@ function matchFile({ path, content, terms, tabs }) {
     tabId: tab.id,
   }
   if (fields.kind === 'transcript') {
-    const playAt = playAtOf(body, bodyMatchIndex(body, highlightTerms))
+    const playAt = playAtOf(body, bodyMatchIndex(fields.lowerBody, highlightTerms))
     if (playAt !== null) hit.playAt = playAt
   }
   return hit
@@ -155,6 +189,7 @@ const TYPE_KEYS = ['类型', 'type']
 
 function noteFields(path, meta, body, title) {
   const name = basename(path)
+  const lower = body.toLowerCase()
   const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')).split('/').pop() : ''
   return {
     kind: kindOf(path),
@@ -163,6 +198,7 @@ function noteFields(path, meta, body, title) {
     status: values(meta, STATUS_KEYS),
     type: values(meta, TYPE_KEYS),
     body,
+    lowerBody: lower === body ? body : lower, // 没有大写字母时共用一份
   }
 }
 
@@ -235,7 +271,7 @@ function matchTerm(term, fields) {
   if (fields.tags.some(tag => tag.toLowerCase().includes(needle))) where.push('tags')
   if (fields.status.some(v => v.toLowerCase().includes(needle))) where.push('status')
   if (fields.type.some(v => v.toLowerCase().includes(needle))) where.push('type')
-  if (fields.body.toLowerCase().includes(needle)) where.push('body')
+  if (fields.lowerBody.includes(needle)) where.push('body')
   return where
 }
 
@@ -334,8 +370,7 @@ function compareHits(a, b) {
 }
 
 /** 正文里第一个命中的位置（没有正文命中时 -1）。 */
-function bodyMatchIndex(body, terms) {
-  const lower = body.toLowerCase()
+function bodyMatchIndex(lower, terms) {
   let best = -1
   for (const term of terms) {
     const at = lower.indexOf(term.toLowerCase())
@@ -344,8 +379,8 @@ function bodyMatchIndex(body, terms) {
   return best
 }
 
-/** 时间点：`[00:12]`、`00:12`、`00:12:34`，也可以带 `- `、`>`、`**`、反引号等修饰（家里服务写的是 - `00:00:03`）。 */
-const TIMESTAMP = /^\s*(?:[-*>]\s*)?(?:\*\*|__)?[[`]?(\d{1,3}):([0-5]\d)(?::([0-5]\d))?(?:[.,]\d+)?[\]`]?(?:\*\*|__)?/
+/** 时间点：`[00:12]`、`00:12`、`00:12:34`，也可以带 `## `、`- `、`>`、`**`、反引号等修饰（家里服务写的是 - `00:00:03`）。 */
+const TIMESTAMP = /^\s*(?:#{1,6}\s+|[-*>]\s*)?(?:\*\*|__)?[[`]?(\d{1,3}):([0-5]\d)(?::([0-5]\d))?(?:[.,]\d+)?[\]`]?(?:\*\*|__)?/
 
 /**
  * 文字稿里哪一行带时间点，就从哪一行开始播放；命中的是续行时，

@@ -2,7 +2,8 @@
 import { realpath } from 'node:fs/promises'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createSaveMaterialTool } from './modules/material-import.js'
-import { recordingToolDefinitions } from './recording-tools.js'
+import { managedRecordingTools, transcriptionProgressTool } from './recording-tools.js'
+import { linkTools, taskTools } from './task-tools.js'
 import { reminderToolDefinitions } from './modules/reminders.js'
 import { scheduleToolDefinitions } from './modules/schedule-tools.js'
 import { resolveVault, runInVault } from './modules/vault.js'
@@ -19,35 +20,33 @@ async function sessionVault(scope, context, exec) {
   return vault
 }
 
-// 复述与最终操作分开。确认码证明内容匹配，不能替代 DSH 的单次批准。
-function operation(name, args) {
-  if (name === 'beer_save_material') return '保存素材，启用相应服务后可能读取文件、访问网页或提交链接'
-  if (name === 'beer_transcribe_submit') return '将本机录音或视频上传到已配置的 Home'
-  if (!args?.confirmToken) return
-  if (name.startsWith('beer_schedule_')) return '修改日程，已启用邮件提醒时可能同步到发信服务'
-  if (name.startsWith('beer_reminder_')) return '在发信服务创建或取消提醒'
+// 会写入或提交内容的工具。只读会话一律不能执行，删除和取消只返回复述时除外。
+const writing = new Set(['beer_save_material', 'beer_transcribe_plan', 'beer_links_plan', 'beer_schedule_create', 'beer_schedule_update',
+  'beer_schedule_complete', 'beer_reminder_create'])
+const removing = { beer_schedule_delete: '删除日程，删除后不能恢复', beer_reminder_cancel: '在发信服务取消提醒' }
+const writes = (name, args) => writing.has(name) || (Object.hasOwn(removing, name) && !!args?.confirmToken)
+
+// 只有删除、取消和保存素材要用户批准，其他操作直接执行。
+function approval(name, args) {
+  if (name === 'beer_save_material') return '保存素材，启用相应服务后可能读取文件、访问网页'
+  if (args?.confirmToken) return removing[name]
+}
+
+function modeOf(scope, exec) {
+  const session = exec.agent?.session
+  return session && scope.sandboxPolicy.resolve({ session, parent: exec.parent }).mode
 }
 
 function canWrite(scope, exec) {
-  const session = exec.agent?.session
-  if (!session) return false
-  const { mode } = scope.sandboxPolicy.resolve({ session, parent: exec.parent })
+  const mode = modeOf(scope, exec)
   return mode === 'workspace-write' || mode === 'danger-full-access'
 }
 
-function definitions(context, { home, reminder, web }) {
+function definitions(context, { reminder }) {
   const material = createSaveMaterialTool(options => options, context)
-  if (!home || !web) {
-    material.description = [
-      '把用户指定的文字、图片、PDF 或链接保存到当前 Beer 资料库。空库可不传标签。',
-      home ? '支持的平台链接交给 Home 处理。' : '未启用 Home，不要承诺转录或远程采集。',
-      web ? '普通链接允许抓取网页。' : '未启用网页采集，普通链接只保存网址。',
-    ].join('')
-  }
   return [
     material,
     ...scheduleToolDefinitions(context),
-    ...(home ? recordingToolDefinitions(context) : []),
     ...(reminder ? reminderToolDefinitions(context) : []),
   ]
 }
@@ -57,46 +56,77 @@ export function registerTools(scope, context) {
   scope.on('tools/pre-execute', async (exec, next) => {
     const decision = await next()
     if (decision.kind !== 'allow' || !active.has(exec.name)) return decision
-    const reason = operation(exec.name, exec.arguments)
-    if (!reason) return decision
-    if (!canWrite(scope, exec)) return { kind: 'deny', reason: '当前会话只读，不能执行这项操作' }
-    return { kind: 'ask', reason }
+    if (writes(exec.name, exec.arguments) && !canWrite(scope, exec)) {
+      return { kind: 'deny', reason: '当前会话只读，不能执行这项操作' }
+    }
+    const reason = approval(exec.name, exec.arguments)
+    return reason ? { kind: 'ask', reason } : decision
   })
 
-  function clear() {
-    for (const { dispose } of active.values()) dispose()
-    active.clear()
-  }
-
-  let previous
-  function refresh(capabilities = {}) {
-    const { home, reminder, web } = capabilities
-    const key = JSON.stringify([home && context.config.homeApiBase, reminder && context.config.reminderApiBase, web])
-    if (previous === key) return
-    // DSH 借用只读定义。地址或能力改变时重新注册，让宿主拒绝旧一轮模型已声明的动作。
-    clear()
-    for (const definition of definitions(context, capabilities)) {
+  function replace(group, definitions) {
+    for (const [name, item] of active) {
+      if (item.group !== group) continue
+      item.dispose()
+      active.delete(name)
+    }
+    for (const definition of definitions) {
       const { name } = definition
       const tool = defineTool({
         ...definition,
         async execute(args, exec) {
           const vault = await sessionVault(scope, context, exec)
           if (active.get(name)?.tool !== tool) throw new Error('工具已停用或连接已更改，请重新选择')
-          if (operation(name, args) && !canWrite(scope, exec)) throw new Error('当前会话只读')
-          return runInVault(vault, () => definition.execute(args, exec))
+          if (writes(name, args) && !canWrite(scope, exec)) throw new Error('当前会话只读')
+          const writable = async () => {
+            try {
+              return vault === await sessionVault(scope, context, exec) && active.get(name)?.tool === tool && canWrite(scope, exec)
+            } catch { return false }
+          }
+          return runInVault(vault, () => definition.execute(args, exec, writable))
         },
       })
-      active.set(name, { tool, dispose: scope.tools.register(tool) })
+      active.set(name, { group, tool, dispose: scope.tools.register(tool) })
     }
+  }
+
+  let previous
+  function refresh(capabilities = {}) {
+    const { reminder, web } = capabilities
+    const key = JSON.stringify([reminder && context.config.reminderApiBase, web])
+    if (previous === key) return
+    replace('local', definitions(context, capabilities))
     previous = key
   }
 
   scope.effect(() => {
     refresh(context.capabilities)
     const stop = context.onCapabilitiesChanged?.(refresh)
+    const catalog = context.services?.catalog
+    let transcription
+    const update = () => {
+      // 只有转写授权变了才换工具，其他操作变动不影响正在提交的任务。
+      if (transcription !== catalog.transcription) {
+        transcription = catalog.transcription
+        replace('managed', transcription ? managedRecordingTools(context) : [])
+      }
+      const links = ['mixed', 'article', 'video'].some(name => catalog.get(name))
+      if (links !== active.has('beer_links_plan')) replace('links', links ? linkTools(context) : [])
+      if (catalog.canQueryTranscriptions !== active.has('beer_transcribe_progress')) {
+        replace('progress', catalog.canQueryTranscriptions ? [transcriptionProgressTool(context), ...taskTools(context)] : [])
+      }
+    }
+    if (catalog) update()
+    const unsubscribe = catalog?.onOffersChanged(update)
+    // 宿主可能先恢复对话，面板尚未挂载。启动时不阻塞本地工具注册。
+    void catalog?.refresh()
     return () => {
       stop?.()
-      clear()
+      unsubscribe?.()
+      replace('managed', [])
+      replace('links', [])
+      replace('progress', [])
+      replace('local', [])
+      previous = undefined
     }
   })
 }

@@ -4,9 +4,8 @@
 // 地址：config.reminderApiBase；密钥：钥匙串里的 reminder-api-key。
 // 连不上时明确说「提醒没建成」，不排队（和家里服务「断网不排队」一致）。
 //
-// 建和取消都分两步：先不带 confirmToken 调用，拿到复述文本（具体日期 + 星期 + 时刻）和确认码；
-// AI 把复述给用户看，用户确认后再带上同一个确认码调用才真正执行。确认码是这批内容的指纹，
-// 内容改了确认码就对不上，必须重新复述。
+// 建提醒直接执行。取消分两步：先不带 confirmToken 调用，拿到要取消的内容和确认码，
+// 用户确认后再带上同一个确认码调用才取消。
 //
 // 时间一律按北京时间理解和显示，交给云端时带 +08:00。
 import { createHash } from 'node:crypto'
@@ -111,10 +110,6 @@ function fingerprint(kind, data) {
   return createHash('sha256').update(kind + '\n' + JSON.stringify(data)).digest('hex').slice(0, 12)
 }
 
-function planFingerprint(plan) {
-  return fingerprint('create', plan.map(p => [p.dueAt.toISOString(), p.title, p.body]))
-}
-
 // ── 调云端 ──────────────────────────────────────────────────────────────
 
 async function reminderKey(ctx) {
@@ -158,35 +153,10 @@ export async function reminderJson(ctx, method, path, body) {
 
 // ── 工具执行函数 ────────────────────────────────────────────────────────
 
-/**
- * 建提醒。不带 confirmToken：只复述，不建。带上复述时给的 confirmToken：真正建。
- * @returns {{ text: string, confirmToken?: string, created?: object[] }}
- */
-export async function createReminders(ctx, { reminders, confirmToken } = {}) {
+/** 建提醒，直接执行。 */
+export async function createReminders(ctx, { reminders } = {}) {
   const now = ctx.now()
   const { plan, skipped } = planReminders(reminders, now)
-  const token = planFingerprint(plan)
-  const lines = plan.map(p => {
-    const what = p.eventAt ? `${p.title}（${formatBeijing(p.eventAt, now)}）` : p.title
-    return `· ${formatBeijing(p.dueAt, now)}${p.label ? ` [${p.label}]` : ''} —— ${what}`
-  })
-
-  if (!confirmToken) {
-    return {
-      confirmToken: token,
-      text: [
-        `要建 ${plan.length} 封邮件提醒（北京时间，发到你自己的邮箱）：`,
-        ...lines,
-        ...(skipped.length ? ['', ...skipped] : []),
-        '',
-        `还没建。请把上面的列表原样复述给用户并问「确认吗？」；用户确认后，用同样的 reminders 和 confirmToken: "${token}" 再调用一次才会真正建。用户要改就改完重新调用（不带 confirmToken）。`,
-      ].join('\n'),
-    }
-  }
-  if (confirmToken !== token) {
-    throw new HttpError(409, 'confirm_mismatch', '确认码和这批提醒对不上（内容改过或时间已变），还没建。请不带 confirmToken 重新调用，拿到新的复述给用户确认')
-  }
-
   const created = []
   for (const p of plan) {
     try {
@@ -211,6 +181,7 @@ export async function createReminders(ctx, { reminders, confirmToken } = {}) {
     text: [
       `已建好 ${created.length} 封邮件提醒：`,
       ...created.map(r => `· ${formatBeijing(new Date(r.due_at), now)}${r.label ? ` [${r.label}]` : ''} —— ${r.title}（编号 ${r.id}）`),
+      ...skipped,
     ].join('\n'),
   }
 }
@@ -234,7 +205,7 @@ export async function listReminders(ctx, { status = 'pending' } = {}) {
   }
 }
 
-/** 取消提醒。和建一样两步：先复述，用户确认后带 confirmToken 才取消。 */
+/** 取消提醒分两步：先复述，用户确认后带 confirmToken 才取消。 */
 export async function cancelReminders(ctx, { ids, confirmToken } = {}) {
   if (!Array.isArray(ids) || ids.length === 0) throw new HttpError(400, 'invalid', 'ids 至少要有一个提醒编号')
   if (ids.length > MAX_BATCH) throw new HttpError(400, 'invalid', `一次最多取消 ${MAX_BATCH} 封`)
@@ -292,8 +263,7 @@ export function reminderToolDefinitions(ctx) {
         '用户说「提醒我…」、贴来面试/会议日程要提醒时调用。一份日程里有几件事就放几条。',
         '时间一律按北京时间写成「2026-11-18 14:00」。有具体时刻的事（面试、会议）只给 eventAt，Beer 默认建两封：前一天晚上 21:30、开始前 1 小时；',
         '用户指定了提醒时间（如「提前半小时」「周五下午三点提醒我交稿」）才给 remindAt。',
-        '必须分两步：第一次不带 confirmToken，只返回复述文本和确认码，不会建；把复述原样给用户确认，用户说对之后再带 confirmToken 调用才真正建。',
-        '不要在用户确认前带 confirmToken。',
+        '调用后直接建好，不用先问用户。建好后把返回的时间告诉用户，不要重复建。',
       ].join(''),
       parameters: {
         reminders: {
@@ -311,7 +281,6 @@ export function reminderToolDefinitions(ctx) {
             },
           },
         },
-        confirmToken: { type: 'string', description: '上一次调用返回的确认码。只有用户已经确认了复述内容才带上' },
       },
       output: { schema: { type: 'json' }, render: renderText },
       presentCall: present('建邮件提醒'),

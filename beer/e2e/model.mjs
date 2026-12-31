@@ -19,15 +19,18 @@ export async function startModel() {
     } })
     const last = JSON.stringify(body.messages.at(-1))
     let stop = 'end_turn'
+    const call = (index, id, name, input) => {
+      send('content_block_start', { index, content_block: { type: 'tool_use', id, name, input: {} } })
+      send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } })
+      send('content_block_stop', { index })
+    }
+    // DSH 0.4.1 起默认是智能体模式，模型只能直接调用 run_code，其余工具写在程序里调。
+    const tool = (index, id, name, input) => (body.tools?.some(t => t.name === name) ? call(index, id, name, input)
+      : call(index, id, 'run_code', { code: `inspect(await tools[${JSON.stringify(name)}](${JSON.stringify(input)}))`, description: name }))
     if (last.includes('请用每日计划查看日程')) {
       stop = 'tool_use'
-      const call = (index, id, name, input) => {
-        send('content_block_start', { index, content_block: { type: 'tool_use', id, name, input: {} } })
-        send('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } })
-        send('content_block_stop', { index })
-      }
-      call(0, 'call_beer_plan', 'skill', { name: 'beer-daily-plan' })
-      call(1, 'call_beer_schedule', 'beer_schedule_list', { group: 'all' })
+      tool(0, 'call_beer_plan', 'skill', { name: 'beer-daily-plan' })
+      tool(1, 'call_beer_schedule', 'beer_schedule_list', { group: 'all' })
     } else {
       send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
       const text = text => send('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })

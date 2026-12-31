@@ -458,7 +458,7 @@ test('AI 工具定义：名字、参数、描述里要求先读说明并按标�
 
   assert.equal(tool.name, 'beer_save_material')
   assert.equal(tool.parameters.title.required, true)
-  assert.deepEqual(tool.parameters.type.enum, ['链接', '视频', '图片', 'PDF', '文字', '手动'])
+  assert.deepEqual(tool.parameters.type.enum, ['链接', '图片', 'PDF', '文字', '手动'])
   assert.match(tool.description, /内容库\/素材\/说明\.md/)
   assert.match(tool.description, /标签只能从标签表里选/)
   assert.equal(tool.output.schema.type, 'string')

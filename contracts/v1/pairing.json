@@ -1,0 +1,89 @@
+{
+  "scenarios": {
+    "approved": [
+      "start",
+      "waiting",
+      "wrongAdmin",
+      "missingGrant",
+      "wrongApp",
+      "approve",
+      "wrongProof",
+      "claim",
+      "replay",
+      "revoke",
+      "blockedRead"
+    ],
+    "denied": ["start","deny","refused"],
+    "expired": ["start","approve","expired"]
+  },
+  "exchanges": {
+    "start": {
+      "request": {"as":"unpaired","method":"POST","path":"/v1/pairings","body":{"app":"beer","device":"example"}},
+      "response": {
+        "status": 201,
+        "body": {"home_id":"home-01","pairing_id":"p1","check_code":"123-456","proof":"applicant","expires_in_seconds":300,"interval_seconds":5}
+      }
+    },
+    "waiting": {
+      "request": {"as":"applicant","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {"status":409,"body":{"code":"PENDING","retryable":true}}
+    },
+    "wrongAdmin": {
+      "request": {"as":"beer","method":"POST","path":"/admin/v1/pairings/p1/approve","body":{"check_code":"123-456","app":"beer","targets":["work-inbox","archive"]}},
+      "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+    },
+    "missingGrant": {
+      "request": {"as":"admin","method":"POST","path":"/admin/v1/pairings/p1/approve","body":{"check_code":"123-456"}},
+      "response": {"status":400,"body":{"code":"INVALID_REQUEST","retryable":false}}
+    },
+    "wrongApp": {
+      "request": {"as":"admin","method":"POST","path":"/admin/v1/pairings/p1/approve","body":{"check_code":"123-456","app":"other","targets":[]}},
+      "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+    },
+    "approve": {
+      "request": {
+        "as": "admin",
+        "method": "POST",
+        "path": "/admin/v1/pairings/p1/approve",
+        "body": {"check_code":"123-456","app":"beer","targets":["work-inbox","archive"]}
+      },
+      "response": {"status":200,"body":{"state":"approved"}}
+    },
+    "deny": {
+      "request": {"as":"admin","method":"POST","path":"/admin/v1/pairings/p1/deny"},
+      "response": {"status":200,"body":{"state":"denied"}}
+    },
+    "wrongProof": {
+      "request": {"as":"123-456","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {"status":403,"body":{"code":"FORBIDDEN","retryable":false}}
+    },
+    "claim": {
+      "request": {"as":"applicant","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {
+        "status": 200,
+        "body": {"home_id":"home-01","device_id":"d1","app":"beer","session":"session-1"}
+      }
+    },
+    "replay": {
+      "request": {"as":"applicant","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {"status":409,"body":{"code":"ALREADY_CLAIMED","retryable":false}}
+    },
+    "refused": {
+      "request": {"as":"applicant","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {"status":403,"body":{"code":"DENIED","retryable":false}}
+    },
+    "expired": {
+      "request": {"as":"applicant","method":"POST","path":"/v1/pairings/p1/exchange"},
+      "response": {"status":410,"body":{"code":"EXPIRED","retryable":false}},
+      "elapsed_seconds": 300
+    },
+    "revoke": {
+      "request": {"as":"admin","method":"POST","path":"/admin/v1/devices/d1/revoke"},
+      "response": {"status":200,"body":{"state":"revoked"}}
+    },
+    "blockedRead": {
+      "request": {"as":"session-1","method":"GET","path":"/v1/capabilities"},
+      "response": {"status":401,"body":{"code":"UNAUTHORIZED","retryable":false}}
+    }
+  }
+}

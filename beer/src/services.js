@@ -1,16 +1,18 @@
 // 服务开关属于本机 Profile。磁盘仅保存连接偏好，不保存任何凭据。
 // 跨请求共用一个快照，让面板、工具和后台任务同时看到设置变更。
-import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { createHash, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { withProfileLock } from './directory-lock.js'
+import { createManagedHome } from './managed-home.js'
 import { HttpError } from './http/router.js'
 
 const endpoints = {
-  home: 'homeApiBase',
   reminder: 'reminderApiBase',
   opencode: 'opencodeGoBase',
   rin: 'rinApiBase',
 }
 const serviceOf = {
-  'home-api-key': 'home',
   'reminder-api-key': 'reminder',
   'opencode-go-api-key': 'opencode',
   'rin-admin-username': 'rin',
@@ -31,7 +33,7 @@ function address(value) {
   throw new HttpError(400, 'service_address', '请填写 http 或 https 服务地址，不含账号、密码、查询参数或片段')
 }
 
-export function createServices(config, store, state) {
+export function createServices(config, store, state, deps) {
   const listeners = new Set()
   const requests = new Map()
   let saved = state.getSync('services') ?? {}
@@ -40,7 +42,7 @@ export function createServices(config, store, state) {
   let enabled
   function refresh() {
     const web = saved.web?.enabled ?? config.webCapture
-    const active = { web, autoAdvanceSchedule: false, autoSyncRecordings: false }
+    const active = { web, autoAdvanceSchedule: false }
     const requested = { web }
     for (const [name, key] of Object.entries(endpoints)) {
       const service = saved[name]
@@ -52,8 +54,6 @@ export function createServices(config, store, state) {
     }
     const local = saved.vaults?.[vault]
     active.autoAdvanceSchedule = local?.autoAdvanceSchedule === true
-    // 即使库相同，换了 Home 也要重新交接入库权限。
-    active.autoSyncRecordings = active.home && local?.autoSyncRecordings === config.homeApiBase
     capabilities = Object.freeze(active)
     enabled = Object.freeze(requested)
     for (const listener of listeners) listener(capabilities)
@@ -67,10 +67,15 @@ export function createServices(config, store, state) {
     tail = next.catch(() => {})
     return next
   }
-  async function commit(name, value) {
-    const next = { ...saved, [name]: value }
-    await state.set('services', next)
-    saved = next
+  async function commit(name, value, options) {
+    saved = await withProfileLock(join(config.root, 'services-lock'), async () => {
+      const current = await state.get('services') ?? {}
+      const next = { ...current, [name]: typeof value === 'function' ? value(current) : value }
+      await state.set('services', next, options)
+      return next
+    }, () => {
+      throw new HttpError(409, 'service_busy', '其他窗口正在修改服务设置，请稍后重试')
+    })
     requests.get(name)?.abort()
     requests.delete(name)
     refresh()
@@ -85,7 +90,53 @@ export function createServices(config, store, state) {
     return true
   }
   const account = key => secretAccount(key, config[endpoints[serviceOf[key]]])
+  const managed = createManagedHome({
+    root: config.root, fetch: deps?.fetch, now: deps?.now, state, secrets: store,
+    async onIdentity(link, targets) {
+      const grant = state.getSync('services')?.managedReceive
+      if (grant?.generation !== link.generation || !['active', 'pending'].includes(grant.state) ||
+          isDeepStrictEqual(grant.targets, targets)) return
+      await stopReceiving(grant)
+    },
+    account: link => secretAccount('managed-device', JSON.stringify([config.root, link.base, link.generation])),
+  })
+  // 另一进程可能持有 services-lock 并写回旧快照。每笔只追加标记，旧编号、
+  // 并发停用、身份变化都不能抹掉另一笔撤权。旧版的冲突标记按停用处理。
+  function receiving(settings = state.getSync('services')) {
+    const grant = settings?.managedReceive
+    if (!grant) return { grant }
+    const released = state.getSync('managed-released-' + grant.id)
+    const stopped = released || state.getSync('managed-conflict-' + grant.id) || grant.id === state.getSync('managed-revocation') ||
+      state.getSync('managed-stop-' + grant.id)
+    const vault = state.getSync('vault')
+    const automatic = !stopped && grant.state === 'active' && vault?.path &&
+      grant.selectionId === vault.selectionId && grant.generation && grant.generation === state.getSync('managed')?.generation
+    return { grant, released, automatic: automatic ? grant : undefined }
+  }
+
+  async function stopReceiving(grant) {
+    const key = 'managed-stop-' + grant.id
+    if (state.getSync(key)) return
+    await state.set(key, true, { flush: true })
+    refresh()
+  }
+
+  const automaticGrant = settings => receiving(settings).automatic
   return {
+    automaticGrant, receiving, stopReceiving, refresh,
+    confirmRelease(grant) {
+      return state.set('managed-released-' + grant.id, true, { flush: true })
+    },
+    setReceiving(previous, grant) {
+      return serialize(() => commit('managedReceive', current => {
+        if (!isDeepStrictEqual(current.managedReceive, previous) ||
+            (['pending', 'active'].includes(grant?.state) && !automaticGrant({ managedReceive: { ...grant, state: 'active' } }))) {
+          throw new HttpError(409, 'delivery_changed', '连接或资料库已变化，请重试')
+        }
+        return grant
+      }, { flush: true }))
+    },
+    managed, catalog: managed.catalog,
     signal(name, timeout) {
       if (!capabilities[name]) throw new HttpError(503, 'service_disabled', '当前连接未启用')
       if (!requests.has(name)) requests.set(name, new AbortController())
@@ -99,7 +150,8 @@ export function createServices(config, store, state) {
     },
     selectVault(path) {
       return serialize(async () => {
-        await state.set('vault', { path })
+        // 切库后即使切回同一路径，也不能沿用上次已打开的审批。
+        await state.set('vault', { path, selectionId: randomUUID() })
         vault = path
         refresh()
       })
@@ -107,16 +159,17 @@ export function createServices(config, store, state) {
     configure(name, { enabled, base, vaultPath }) {
       return serialize(async () => {
         if (typeof enabled !== 'boolean') throw new HttpError(400, 'service_enabled', '请选择启用或停用')
-        if (name === 'autoAdvanceSchedule' || name === 'autoSyncRecordings') {
+        if (name === 'autoAdvanceSchedule') {
           if (!vault || (vaultPath !== undefined && vaultPath !== vault)) {
             throw new HttpError(409, 'vault_changed', '请核对当前资料库后重试')
           }
-          if (name === 'autoSyncRecordings' && enabled && !capabilities.home) {
-            throw new HttpError(409, 'home_disabled', '请先连接 Home')
-          }
-          const value = name === 'autoSyncRecordings' && enabled ? config.homeApiBase : enabled
-          const local = { ...saved.vaults?.[vault], [name]: value }
-          return commit('vaults', { ...saved.vaults, [vault]: local })
+          return commit('vaults', current => {
+            if (state.getSync('vault')?.path !== vault) {
+              throw new HttpError(409, 'vault_changed', '请核对当前资料库后重试')
+            }
+            const local = { ...current.vaults?.[vault], [name]: enabled }
+            return { ...current.vaults, [vault]: local }
+          })
         }
         if (name === 'web') return commit(name, { enabled })
         if (!Object.hasOwn(endpoints, name)) throw new HttpError(404, 'service_unknown', '没有这个服务')

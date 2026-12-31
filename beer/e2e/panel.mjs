@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 export async function openBeer(page) {
   const entry = page.getByRole('button', { name: 'Beer', exact: true })
@@ -31,7 +32,7 @@ export async function chooseFolder(page, panel, name, { first = false, manual, h
 export async function verifyPanel(page, { model, home, manual = false }) {
   const panel = await openBeer(page)
   assert.deepEqual(await panel.getByRole('tab').allTextContents(),
-    ['⌂ 首页', '录音', '素材', '选题', '未知之境', '文章', '发布', '规则', '回收站'])
+    ['⌂ 首页', '任务中心', '素材', '选题', '未知之境', '文章', '发布', '规则', '回收站'])
   await chooseFolder(page, panel, '测试甲', { first: true, manual, home })
   await panel.getByLabel('快速添加日程').waitFor()
   // 空库没有逾期：汇总写「没有逾期」，不标红
@@ -104,7 +105,7 @@ export async function verifyTools(page, model) {
   await page.keyboard.insertText('请用每日计划查看日程')
   await input.press('Enter')
   await chat.getByText('日程查询结束').first().waitFor()
-  const first = model.requests.find(req => req.tools?.some(t => t.name === 'beer_schedule_list'))
+  const first = model.requests.find(req => JSON.stringify([req.system, req.tools]).includes('beer_schedule_list'))
   assert.ok(first, '宿主未提供 Beer 日程工具')
   for (const name of ['beer-daily-plan', 'beer-organize-materials', 'beer-weekly-review', 'beer-writing']) {
     assert.ok(JSON.stringify(first).includes(name), '模型未发现技能 ' + name)
@@ -132,21 +133,68 @@ export async function verifyCreateMaterial(page) {
 const HOLD = '**/api/beer/**'
 
 // 切页先显示上次的内容，写入后不出现旧内容，家里不回应时首页照常。用拦住的请求代替慢网络，不靠计时。
+/** 小窗口：顶栏只占一行，放不下的分页进「更多」，没有横向滚动；资料库操作收进菜单。 */
+export async function verifyNarrow(page) {
+  const panel = page.locator('.beer')
+  const before = page.viewportSize()
+  const tabs = panel.locator('.beer-tabs > [role=tab]')
+  const all = await tabs.count()
+  const more = panel.getByRole('button', { name: '更多分页' })
+  try {
+    for (const width of [1000, 860]) {
+      await page.setViewportSize({ width, height: 700 })
+      await more.waitFor()
+      const measure = () => panel.evaluate(el => {
+        const top = el.querySelector('.beer-top')
+        const nav = el.querySelector('.beer-tabs')
+        const right = nav.lastElementChild.getBoundingClientRect().right
+        return {
+          top: top.offsetHeight > 60 || top.scrollWidth > top.clientWidth,
+          tabs: Math.max(0, Math.round(right - nav.getBoundingClientRect().right)),
+          content: [...el.querySelectorAll('.beer-content')].some(c => c.scrollWidth > c.clientWidth + 1),
+        }
+      })
+      // 改窗口大小后布局要过几帧才重排；一直溢出就算失败
+      const fits = { top: false, tabs: 0, content: false }
+      let over = await measure()
+      for (let i = 0; i < 20 && !isDeepStrictEqual(over, fits); i++) {
+        await page.waitForTimeout(100)
+        over = await measure()
+      }
+      assert.deepEqual(over, fits, `${width} 宽时布局溢出`)
+    }
+    await more.click()
+    const last = panel.getByRole('menuitem').last()
+    const name = await last.innerText()
+    await last.click()
+    await panel.getByRole('tab', { name, selected: true }).waitFor()
+    await panel.locator('.beer-vault button').click()
+    await panel.getByRole('menuitem', { name: '更换库' }).waitFor()
+    await page.keyboard.press('Escape')
+    await panel.getByRole('menu').waitFor({ state: 'detached' })
+  } finally {
+    await page.setViewportSize(before)
+  }
+  await more.waitFor({ state: 'detached' })
+  assert.equal(await tabs.count(), all)
+  await panel.getByRole('tab', { name: '⌂ 首页', exact: true }).click()
+  console.log('已验证小窗口下顶栏单行、分页收进「更多」')
+}
+
 export async function verifyPageCache(page) {
   const panel = page.locator('.beer')
   const tab = name => panel.getByRole('tab', { name: name === '首页' ? '⌂ 首页' : name, exact: true }).click()
   const card = panel.locator('.beer-mcell').filter({ hasText: material })
   const held = []
   let hold = () => false
+  let catalog
   const handler = route => {
     const url = new URL(route.request().url())
     const path = url.pathname.slice('/api/beer'.length)
-    if (path === '/capabilities' && hold === homeDown) return route.fulfill({ json: { home: true } })
-    if (path === '/machines') return route.fulfill({ json: { online: false } })
+    if (path === '/settings/managed/catalog' && catalog) return catalog(route)
     if (route.request().method() === 'GET' && hold(path, url)) { held.push(route); return }
     return route.fallback()
   }
-  const homeDown = (path, url) => path === '/home/recordings' || path === '/recordings' || (path === '/home' && url.searchParams.has('ensure'))
   const release = async () => { hold = () => false; await Promise.all(held.splice(0).map(route => route.fallback())) }
   await page.route(HOLD, handler)
   try {
@@ -191,20 +239,21 @@ export async function verifyPageCache(page) {
     await panel.getByLabel('快速添加日程').waitFor()
     assert.equal(await panel.locator('.beer-home-art').filter({ hasText: title }).count(), 0)
 
-    // 家里不回应：首页本地内容照常，录音页轮询不叠加
-    hold = homeDown
+    // 等待托管目录时仍可访问本地内容。缩短模拟响应的刷新间隔，等待真正的下一轮轮询。
+    const blocked = page.waitForRequest(r => r.url().endsWith('/settings/managed/catalog'))
+    catalog = route => { held.push(route) }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await blocked
     await tab('素材')
     await card.waitFor()
     await tab('首页')
     await panel.getByLabel('快速添加日程').waitFor()
-    await tab('录音')
-    await panel.getByRole('button', { name: '取回并写入素材' }).waitFor()
-    await page.waitForTimeout(11000)
-    const polls = held.filter(route => route.request().url().endsWith('/api/beer/recordings')).length
-    assert.equal(polls, 1, '上一次还没返回就又请求了录音列表')
-    hold = () => false
-    await Promise.all(held.splice(0).map(route => route.fulfill({ json: { recordings: [], online: false, error: '家里暂时连不上' } })))
+    assert.equal(held.length, 1)
+    catalog = route => route.fulfill({ json: { state: 'current', transcription: { state: 'ready' } } })
+    await held.shift().fulfill({ json: { state: 'unknown', refreshAfter: 1 } })
+    const status = panel.locator('.beer-home-rec')
+    await status.getByText('状态未知，请检查网络和连接').waitFor()
+    await status.getByText('录音转写可用').waitFor()
   } finally {
     await release()
     await page.unroute(HOLD, handler)
@@ -234,6 +283,8 @@ export async function verifyRestart(page, originalId) {
   await editor.press('Enter')
   await page.keyboard.insertText(edit)
   await doc.getByRole('button', { name: /保存/ }).click()
+  // 编辑器里本来就有这段文字，等它关闭才说明已写盘。
+  await editor.waitFor({ state: 'detached' })
   await doc.getByText(edit).first().waitFor()
 }
 
@@ -245,4 +296,26 @@ export async function verifyFiles(home) {
   const saved = await readFile(join(vault, paths[0]), 'utf8')
   assert.ok(saved.includes(body))
   assert.ok(saved.includes(edit))
+}
+
+export const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+export const tab = (panel, name) => panel.getByRole('tab', { name, exact: true }).click()
+export const response = (page, path) => page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'POST')
+
+export async function pair(page, panel, home) {
+  await button(panel, '设置').click()
+  const ui = page.locator('section[aria-label="托管 Home"]')
+  await ui.getByLabel('托管 Home 地址').fill(home.base)
+  const pending = response(page, '/settings/managed/start')
+  await button(ui, '申请配对').click()
+  await button(ui, '已核对，等待批准').waitFor()
+  const link = await (await pending).json()
+  for (const field of [link.homeId, link.checkCode]) assert.ok((await ui.innerText()).includes(field))
+  await home.approve(link)
+  const poll = response(page, '/settings/managed/poll')
+  await button(ui, '已核对，等待批准').click()
+  await ui.getByText('身份已核验', { exact: true }).waitFor()
+  const { deviceId } = await (await poll).json()
+  await button(page, '关闭设置').click()
+  return deviceId
 }

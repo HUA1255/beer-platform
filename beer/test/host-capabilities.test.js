@@ -34,25 +34,24 @@ test('面板切换服务时同步更新官方工具，停用与卸载后旧引�
   assert.equal(tools.size, 9)
   const list = tools.get('beer_reminder_list')
   assert.deepEqual((await list.execute({}, exec)).reminders, [])
-  await enable('home')
-  assert.equal(tools.size, 12)
+  assert.equal((await beer.api('PUT', '/settings/services/home', { enabled: true, base: remote.url })).status, 404)
   for (const action of ['submit', 'status', 'result']) {
-    assert.deepEqual(tools.get('beer_transcribe_' + action).parameters.type, 'object')
+    assert.equal(tools.has('beer_transcribe_' + action), false)
   }
   await beer.api('PUT', '/settings/services/reminder', { enabled: false })
-  assert.equal(tools.size, 9)
+  assert.equal(tools.size, 6)
   await assert.rejects(list.execute({}, exec), /已停用/)
   assert.equal(remote.requests.length, 1)
-  const status = tools.get('beer_transcribe_status')
+  const material = tools.get('beer_save_material')
   for (const dispose of effects.reverse()) await dispose()
   assert.equal(tools.size, 0)
-  await assert.rejects(status.execute({ id: 'demo' }, exec), /已停用/)
+  await assert.rejects(material.execute({ title: 'demo' }, exec), /已停用/)
   assert.equal(remote.requests.length, 1)
   await beer.api('PUT', '/settings/services/reminder', { enabled: true })
   assert.equal(tools.size, 0)
 })
 
-test('关闭邮件后，查询、改日程预览和旧待确认卡片都不会承诺发送邮件', async t => {
+test('关闭邮件后，建、查、改日程都不会承诺发送邮件，也不访问邮件服务', async t => {
   const remote = await startFake(t)
   const beer = await startBeer(t, {
     vault: { '日程.md': '- [ ] 09:00 讨论 %%beer id=meet remind=30m%% 📅 2026-11-16\n' },
@@ -61,13 +60,10 @@ test('关闭邮件后，查询、改日程预览和旧待确认卡片都不会�
     secrets: { 'reminder-api-key': 'fixture' },
   })
   const { createScheduleItems, listScheduleItems, updateScheduleItem } = await import('../src/modules/schedule-tools.js')
-  await createScheduleItems(beer.context, { items: [{ title: '会后沟通', time: '11:00', due: '2026-11-16' }] })
-  const card = async () => (await beer.api('GET', '/schedule/pending')).body.entries[0].items[0]
-  assert.match((await card()).reminderLabel, /邮件提醒/)
   await beer.api('PUT', '/settings/services/reminder', { enabled: false })
-  assert.equal((await card()).reminderLabel, null)
+  const created = await createScheduleItems(beer.context, { items: [{ title: '会后沟通', time: '11:00', due: '2026-11-16' }] })
   const list = await listScheduleItems(beer.context)
   const edit = await updateScheduleItem(beer.context, { id: 'meet', changes: { title: '方案讨论' } })
-  assert.doesNotMatch(list.text + edit.text, /邮件提醒：提前/)
+  assert.doesNotMatch(created.text + list.text + edit.text, /邮件提醒：提前|已建好 \d+ 封/)
   assert.equal(remote.requests.length, 0)
 })

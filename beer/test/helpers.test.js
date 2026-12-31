@@ -8,7 +8,7 @@ test('假外部服务：按路由回应并记下收到的请求；配置可指�
     'GET /health': () => ({ ok: true }),
     'POST /uploads': (_req, body) => ({ status: 201, body: { id: 'r1', echo: body } }),
   })
-  const beer = await startBeer(t, { config: { homeApiBase: home.url } })
+  const beer = await startBeer(t, { config: { reminderApiBase: home.url } })
 
   assert.deepEqual(await (await fetch(home.url + '/health')).json(), { ok: true })
   const created = await fetch(home.url + '/uploads', { method: 'POST', body: JSON.stringify({ a: 1 }), headers: { authorization: 'Bearer k' } })
@@ -17,7 +17,7 @@ test('假外部服务：按路由回应并记下收到的请求；配置可指�
   assert.deepEqual(home.requests.map(r => `${r.method} ${r.path}`), ['GET /health', 'POST /uploads', 'GET /missing'])
   assert.equal(home.requests[1].headers.authorization, 'Bearer k')
   assert.deepEqual(home.requests[1].body, { a: 1 })
-  assert.equal((await beer.api('GET', '/settings')).body.config.homeApiBase, home.url)
+  assert.equal((await beer.api('GET', '/settings')).body.config.reminderApiBase, home.url)
 })
 
 test('连不上的地址：请求直接失败', async t => {

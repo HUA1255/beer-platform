@@ -111,7 +111,7 @@ test('宿主接线：注销后同一个 Peer 不再能查看库位置', async t 
   assert.equal((await call(server.url, 'GET', '/api/beer/vault')).status, 403)
 })
 
-test('宿主权限：查询与预览无须写入批准，真正写入既要确认码也要宿主批准；拒绝不会被绕过', async t => {
+test('宿主权限：建日程不用批准，删除只在带确认码时要批准；只读和拒绝不会被绕过', async t => {
   const { tools, exec, listeners, api } = await attachTools(t)
   const name = 'beer_schedule_create'
   const create = tools.get(name)
@@ -122,20 +122,16 @@ test('宿主权限：查询与预览无须写入批准，真正写入既要确�
   )
   assert.equal((await gate('beer_schedule_list', {})).kind, 'allow')
   assert.equal((await gate(name, { items })).kind, 'allow')
-  const preview = await create.execute({ items }, exec)
-  assert.ok(preview.confirmToken)
-  assert.equal((await api('GET', '/schedule')).body.items.length, 1)
-  const args = { items, confirmToken: preview.confirmToken }
-  assert.equal((await gate(name, args)).kind, 'ask')
-  assert.equal((await gate(name, args, 'deny')).kind, 'deny')
+  assert.equal((await gate(name, { items }, 'deny')).kind, 'deny')
+  assert.equal((await gate('beer_schedule_delete', { id: 'a' })).kind, 'allow')
+  assert.equal((await gate('beer_schedule_delete', { id: 'a', confirmToken: 'x' })).kind, 'ask')
   assert.equal((await gate('beer_save_material', { title: '笔记', content: '初稿' })).kind, 'ask')
   exec.agent.session.mode = 'read-only'
-  assert.equal((await gate(name, args)).kind, 'deny')
-  await assert.rejects(create.execute(args, exec), /只读/)
+  assert.equal((await gate(name, { items })).kind, 'deny')
+  await assert.rejects(create.execute({ items }, exec), /只读/)
   assert.equal((await api('GET', '/schedule')).body.items.length, 1)
   exec.agent.session.mode = 'workspace-write'
-  await assert.rejects(create.execute({ ...args, confirmToken: 'invalid' }, exec), /确认码/)
-  const saved = await create.execute(args, exec)
+  const saved = await create.execute({ items }, exec)
   assert.equal(saved.created[0].title, '确认选题')
   assert.deepEqual((await api('GET', '/schedule')).body.items.map(item => item.title).sort(), ['核对样稿', '确认选题'])
 })
@@ -179,7 +175,8 @@ test('重复日程由单个宿主任务推进，须按资料库开启，停用�
   tick()
   assert.equal(await pending(), 1)
   assert.equal((await api('PUT', path, { enabled: true, vaultPath: vault })).status, 200)
-  for (let i = 0; i < 100 && await pending(); i++) await new Promise(resolve => setImmediate(resolve))
+  // 按时间等，慢机器上固定次数的轮询会先用完。
+  for (const end = Date.now() + 5000; Date.now() < end && await pending();) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(await pending(), 0)
   assert.equal((await api('GET', '/schedule')).body.done.length, 1)
   await select(other)

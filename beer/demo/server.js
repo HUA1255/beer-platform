@@ -3,7 +3,7 @@
 //   npm run demo            → http://127.0.0.1:4173
 //
 // 后端是真的 Beer（createBeerHandler，和 DSH 里跑的是同一份代码），读写一个现建的示例库；
-// 家里服务、opencode go 模型和限额接口用 demoFetch 模拟，返回固定的示例数据。
+// opencode go 模型和限额接口用 demoFetch 模拟，返回固定的示例数据。没有连接 Home，任务中心显示未配对的样子。
 // 宿主（React、工作台注册、AI 对话）由 demo/index.html 里的小垫片提供。
 //
 // DEMO_PORT 默认 4173，0 表示自动选端口。每次启动使用独立临时目录。
@@ -14,7 +14,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createBeerContext, createBeerHandler } from '../src/app.js'
 import { secretAccount } from '../src/services.js'
-import { BUILTIN_PLATFORMS } from '../src/link-platforms.js'
 import { demoArticlePath, demoVault } from './vault.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -24,59 +23,7 @@ const sandbox = await realpath(await mkdtemp(join(tmpdir(), 'beer-demo-')))
 const vaultDir = join(sandbox, 'Beer 示例库')
 const dataDir = join(sandbox, 'data')
 
-const HOME = 'http://home.demo'
 const OPENCODE = 'http://opencode.demo'
-
-// ---- 模拟的家里服务 ----
-
-const iso = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString()
-const steps = done => ['上传', '排队', '转写', '摘要', '入库'].map((name, i) => ({
-  key: ['upload', 'queue', 'transcribe', 'summarize', 'store'][i],
-  name,
-  status: i < done ? 'done' : i === done ? 'running' : 'pending',
-}))
-
-const recordings = [
-  { id: 'rec-3', filename: '产品周会-11月第二周.m4a', status: 'processing', steps: steps(2), progress: 58, created_at: iso(6), updated_at: iso(1) },
-  { id: 'rec-2', filename: '口述-关于慢写作.m4a', status: 'ready', steps: steps(5), progress: 100, summary_type: '口述灵感', created_at: iso(90), updated_at: iso(80) },
-  { id: 'rec-1', filename: '讲座-个人知识管理的十年.m4a', status: 'stored', steps: steps(5), progress: 100, summary_type: '课程讲座', created_at: iso(60 * 26), updated_at: iso(60 * 25) },
-].map(r => ({ error_code: null, error: null, original_path: `/录音原件/${r.id}/${r.filename}`, ...r }))
-
-const transcripts = {
-  'rec-2': {
-    summary: '- 慢写作不是写得慢，而是让一个想法在笔记里放够时间\n- 每条灵感先进素材库，攒够三条相关的再动笔\n- 发布前给自己留一晚，第二天早上再改一遍',
-    markdown: '# 口述-关于慢写作\n\n[00:00] 最近一直在想慢写作这件事……\n[00:42] 我发现真正写得好的那几篇，都是素材攒了很久的……\n',
-    srt: '1\n00:00:00,000 --> 00:00:05,000\n最近一直在想慢写作这件事\n',
-  },
-}
-
-function homeRoute(method, path) {
-  if (method === 'GET' && path === '/links/platforms') return { platforms: BUILTIN_PLATFORMS }
-  if (method === 'POST' && path === '/essays') return { id: 'demo-essay' }
-  if (path === '/essays/demo-essay') return {
-    status: 'succeeded', result: {
-      title: '演示文章 · 一次散步里的三个问题',
-      markdown: '走出熟悉的街区，记下三个没想过的问题。回家翻一翻旧笔记，哪一个值得继续写？\n\n这是示例内容，没有调用检索或模型服务。',
-      references: [],
-    },
-  }
-  if (method === 'GET' && path === '/health') {
-    return { ok: true, machines: { mac_mini: { online: true }, windows: { online: true }, nas: { online: true } } }
-  }
-  if (method === 'GET' && path.startsWith('/recordings?')) {
-    const status = new URLSearchParams(path.split('?')[1]).get('status')
-    return { recordings: status ? recordings.filter(r => r.status === status) : recordings }
-  }
-  if (method === 'GET' && path === '/recordings') return { recordings }
-  const m = path.match(/^\/recordings\/([^/?]+)(\/[a-z]+)?$/)
-  const rec = m && recordings.find(r => r.id === m[1])
-  if (rec && method === 'GET' && !m[2]) return rec
-  if (rec && method === 'GET' && m[2] === '/transcript') {
-    return { id: rec.id, filename: rec.filename, summary_type: rec.summary_type, ...(transcripts[rec.id] ?? { summary: '', markdown: '', srt: '' }) }
-  }
-  if (rec && method === 'POST' && m[2] === '/stored') { rec.status = 'stored'; return rec }
-  return undefined
-}
 
 // ---- 模拟的 opencode go ----
 
@@ -114,15 +61,13 @@ function opencodeRoute(method, path, body) {
   return undefined
 }
 
-/** 代替真实网络：只认上面两个假地址，别的一律当连不上。 */
+/** 代替真实网络：只认上面的假地址，别的一律当连不上。 */
 async function demoFetch(input, init = {}) {
   const url = new URL(String(input))
   const method = (init.method || 'GET').toUpperCase()
-  const path = url.pathname + url.search
   const body = typeof init.body === 'string' ? init.body : undefined
   let result
-  if (url.origin === HOME) result = homeRoute(method, path)
-  else if (url.origin === OPENCODE) result = opencodeRoute(method, url.pathname, body)
+  if (url.origin === OPENCODE) result = opencodeRoute(method, url.pathname, body)
   else throw new TypeError('演示模式不连外网：' + url.origin)
   await new Promise(resolve => setTimeout(resolve, 120)) // 让加载状态看得出来
   if (result === undefined) return Response.json({ error: { code: 'NOT_FOUND', message: '演示数据里没有' } }, { status: 404 })
@@ -139,7 +84,6 @@ for (const [rel, content] of Object.entries(demoVault())) {
 await mkdir(dataDir, { recursive: true })
 
 const secrets = {
-  [secretAccount('home-api-key', HOME)]: 'demo',
   [secretAccount('opencode-go-api-key', OPENCODE)]: 'demo',
 }
 // 演示时钟：从当天 14:20 起走，不管几点打开，首页日程看起来都一样（上午的会已结束、下午还有一件）
@@ -147,7 +91,7 @@ const demoStart = new Date()
 demoStart.setHours(14, 20, 0, 0)
 const clockShift = demoStart.getTime() - Date.now()
 const context = createBeerContext({
-  config: { root: dataDir, homeApiBase: HOME, opencodeGoBase: OPENCODE },
+  config: { root: dataDir, opencodeGoBase: OPENCODE },
   now: () => new Date(Date.now() + clockShift),
   secrets: { get: async name => secrets[name] },
   fetch: demoFetch,
@@ -169,13 +113,13 @@ const server = createServer(async (req, res) => {
   let path
   try { path = new URL(req.url, 'http://beer.local').pathname.replace(/\/+/g, '/').replace(/\/$/, '') || '/' }
   catch { return res.writeHead(400).end() }
-  // 仅在示例库里操作。文件导入会读取本机文件，上传录音会绕过 demoFetch。
+  // 仅在示例库里操作。文件导入会读取本机文件，配对和托管操作会访问外网。
   if (req.method !== 'GET' && (
     path === '/api/beer/vault' || path.startsWith('/api/beer/settings/') ||
-    path === '/api/beer/materials/import/file' || path === '/api/beer/recordings'
+    path === '/api/beer/materials/import/file' || path.startsWith('/api/beer/managed')
   )) {
     res.writeHead(403, { 'content-type': 'application/json' })
-    return res.end(JSON.stringify({ error: { message: '演示模式固定使用示例库和模拟服务，不支持导入文件或上传录音' } }))
+    return res.end(JSON.stringify({ error: { message: '演示模式固定使用示例库和模拟服务，不支持导入文件、配对或提交任务' } }))
   }
   if (path.startsWith('/api/beer')) return beer(req, res)
   const hit = STATIC[path]
