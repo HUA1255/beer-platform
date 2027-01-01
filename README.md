@@ -9,7 +9,7 @@ Beer 是官方 [DeepSeek Harness](https://www.deepseek.com/download/)（DSH）�
 
 选一个空文件夹就能开始，已有的 Obsidian 库也能直接用。内容都是本地 Markdown 文件，卸载插件后文件还在。写作不需要服务器，也不需要配置模型。
 
-**[下载 0.2.1](https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.1.tgz)** · [安装](#安装) · [功能](#功能) · [架构](#架构) · [可选服务](#可选服务) · [详细说明](beer/README.md)
+**[下载 0.2.2](https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.2.tgz)** · [安装](#安装) · [功能](#功能) · [架构](#架构) · [可选服务](#可选服务) · [详细说明](beer/README.md)
 
 [![Beer 首页：左侧是日程与待办，中间是月历和正在写的文章，右侧是 AI 对话](docs/screenshots/home.png)](docs/screenshots/home.png)
 
@@ -19,12 +19,12 @@ Beer 是官方 [DeepSeek Harness](https://www.deepseek.com/download/)（DSH）�
 2. 把下面的地址粘贴到「插件包名」，点「安装」，再点「立即启用」。
 
    ```text
-   https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.1.tgz
+   https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.2.tgz
    ```
 
 3. 从左栏打开 **Beer**，选一个文件夹。
 
-连不上 GitHub 时，先把安装包[下载](https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.1.tgz)到固定位置，再粘贴文件的完整路径，不用解压。校验值见 [SHA-256](dist/beer-workbench-0.2.1.tgz.sha256)，命令行安装、升级和回退见[详细说明](beer/README.md#安装)。
+连不上 GitHub 时，先把安装包[下载](https://raw.githubusercontent.com/HUA1255/beer-platform/main/dist/beer-workbench-0.2.2.tgz)到固定位置，再粘贴文件的完整路径，不用解压。校验值见 [SHA-256](dist/beer-workbench-0.2.2.tgz.sha256)，命令行安装、升级和回退见[详细说明](beer/README.md#安装)。
 
 ## 功能
 
@@ -90,7 +90,7 @@ Beer 可以单独使用。需要转写录音或保存链接时，再接入另外
 
 ## 从 0.2.0 升级
 
-安装 0.2.1 后，资料库照常使用。录音和链接改由任务中心处理，旧的 Home 地址和密钥不再使用，需要[部署新版 Home](https://github.com/HUA1255/dsh-home) 并重新配对。
+安装 0.2.2 后，资料库照常使用。录音和链接改由任务中心处理，旧的 Home 地址和密钥不再使用，需要[部署新版 Home](https://github.com/HUA1255/dsh-home) 并重新配对。
 
 社区版 0.1.31 的用户先备份资料库，再看[接手与回退](beer/README.md#从旧版接手与回退)。旧版代码和文档保留在 [v0.1.31](https://github.com/HUA1255/beer-platform/tree/v0.1.31)。
 
@@ -111,7 +111,7 @@ npm pack        # 生成安装包
 - `contracts/`：与 Home 对接的接口样例
 - `docs/`：配图、截图和验收记录
 
-[端到端测试](beer/e2e/README.md) · [0.2.1 验收记录](docs/verification-0.2.1.md) · [术语表](GLOSSARY.md) · [提交问题](https://github.com/HUA1255/beer-platform/issues)
+[端到端测试](beer/e2e/README.md) · [0.2.2 验收记录](docs/verification-0.2.2.md) · [术语表](GLOSSARY.md) · [提交问题](https://github.com/HUA1255/beer-platform/issues)
 
 ## 许可
 

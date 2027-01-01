@@ -1,4 +1,4 @@
-# Beer 工作台 0.2.1
+# Beer 工作台 0.2.2
 
 在 DeepSeek Harness 里记日程、收集素材、写文章。一个空文件夹就能开始，文件保存在本地，可以直接用 Markdown 编辑器或 Obsidian 打开。首次使用无需搭建服务、配置模型或编译源码。
 
@@ -21,7 +21,7 @@
 
 端到端测试跑的是官方 Web 版，2026-12-30 在 macOS 上完成，没有单独测桌面版。在其他版本上遇到问题，请[提 issue](https://github.com/HUA1255/beer-platform/issues)，写明 DSH 版本、Beer 版本、操作步骤和报错，我们按反馈适配。
 
-旧的 0.2.0 安装包写死了 0.4.0-rc.2，在其他 DSH 版本上会被官方判为不兼容，请换用 0.2.1。
+旧的 0.2.0 安装包写死了 0.4.0-rc.2，在其他 DSH 版本上会被官方判为不兼容，请换用 0.2.2。
 
 ### macOS 命令行安装与升级
 
@@ -38,8 +38,8 @@ install -m 755 scripts/beer-upgrade "$HOME/.local/bin/beer-upgrade"
 
 ```sh
 beer-upgrade --status
-beer-upgrade --check "$HOME/Downloads/beer-workbench-0.2.1.tgz"
-beer-upgrade --wait "$HOME/Downloads/beer-workbench-0.2.1.tgz"
+beer-upgrade --check "$HOME/Downloads/beer-workbench-0.2.2.tgz"
+beer-upgrade --wait "$HOME/Downloads/beer-workbench-0.2.2.tgz"
 ```
 
 - 已装内容一致时直接结束。应用还在运行时，`--wait` 等待最多 180 秒，请先保存工作、结束任务并按 ⌘Q。安装成功后会重新打开原先运行的应用。不加 `--wait` 会提示退出，无需强制结束进程。
@@ -50,9 +50,15 @@ beer-upgrade --wait "$HOME/Downloads/beer-workbench-0.2.1.tgz"
 
 ```sh
 dsh_cli="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
-"$dsh_cli" plugin --profile desktop add --offline --ignore-scripts "/绝对路径/beer-workbench-0.2.1.tgz"
+"$dsh_cli" plugin --profile desktop add --offline --ignore-scripts "/绝对路径/beer-workbench-0.2.2.tgz"
 "$dsh_cli" plugin --profile desktop list --depth 0
 ```
+
+### 让本机的 Agent 打开 Beer
+
+默认关闭。需要让本机的编码 Agent 帮忙检查界面或更新文章时，在 Beer 数据目录（默认 `~/.dsh/beer/`）放一个空文件 `dev-mode`，再重启 DeepSeek Harness。Beer 会把网页版的登录链接写进同目录的 `dev-web-url`，只有当前系统用户能读，用浏览器打开就已登录，不用配对。
+
+这条链接能完整控制 DeepSeek Harness，不要发给别人。链接每次启动都会换，退出时删除。不用时删掉 `dev-mode`。
 
 ## 平台链接与未知之境
 

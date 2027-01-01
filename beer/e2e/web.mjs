@@ -1,5 +1,7 @@
 // 只使用一次性 HOME 和本机模型端点。真实 CLI、Web、Beer 与文件系统。
 import assert from 'node:assert/strict'
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { startHost } from './host.mjs'
 import { openBeer, chooseFolder, verifyPanel, verifyCreateMaterial, verifyPageCache, verifyNarrow, verifyRestart, verifyFiles, verifyTools } from './panel.mjs'
 
@@ -30,6 +32,33 @@ async function verifyStaleWindow(page) {
   }
 }
 
+// 本机登录链接：有 dev-mode 才写，全新的浏览器打开就已登录；宿主退出后删掉。
+async function verifyLoginLink() {
+  const dir = join(home, 'dsh/beer'), file = join(dir, 'dev-web-url')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'dev-mode'), '')
+  await host.withWeb(async (page, origin) => {
+    let link
+    for (let i = 0; i < 50 && !link; i++) {
+      link = await readFile(file, 'utf8').catch(() => '')
+      if (!link) await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    assert.ok(link && new URL(link).origin === origin, '没有写出本机登录链接')
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+    const context = await page.context().browser().newContext()
+    try {
+      const fresh = await context.newPage()
+      await fresh.goto(link.trim()).catch(() => { throw Error('登录链接打不开') })
+      assert.equal(await fresh.evaluate(() => fetch('/api/beer/vault').then(r => r.status)), 200)
+    } finally {
+      await context.close()
+    }
+  })
+  await assert.rejects(stat(file), '宿主退出后登录链接没有删掉')
+  await rm(join(dir, 'dev-mode'))
+  console.log('已验证本机登录链接免配对打开，退出后删除')
+}
+
 // 未配置服务时面板不该查这些接口。
 const quiet = /^\/api\/beer\/(machines|quota|home\/recordings|recordings|links|videos|managed\/history)(?:\/|$)/
 const withWeb = action => host.withWeb(async (page, origin) => {
@@ -58,6 +87,7 @@ try {
   })
   console.log('已验证安装、鉴权、会话隔离、流式对话、工具、技能与本地素材')
   await withWeb(page => verifyRestart(page, id))
+  await verifyLoginLink()
   console.log('已验证冷启动恢复会话、搜索与 Markdown 编辑')
   await configure([{ id: 'beer', disabled: true }])
   await withWeb(async page => {
