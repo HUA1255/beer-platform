@@ -1,6 +1,6 @@
 {
   "name": "beer-workbench",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Beer 工作台，在 DeepSeek Harness 中管理日程、录音、素材与文章，本地文件夹即可开始",
   "type": "module",
   "license": "MIT",
@@ -14,7 +14,6 @@
   },
   "files": [
     "src",
-    "!src/dev-web-url.js",
     "client",
     "cordis.patch.yml",
     "recording-sync.md",

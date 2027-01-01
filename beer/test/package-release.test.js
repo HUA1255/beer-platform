@@ -21,7 +21,7 @@ const required = [
   'src/index.js', 'src/skills.js', 'client/beer-client.js', 'client/editor.js',
 ]
 const allowed = path => required.includes(path) || ['LICENSE', 'THIRD_PARTY_NOTICES.md'].includes(path)
-  || (path !== 'src/dev-web-url.js' && /^src\/(?:modules\/|http\/)?[a-z-]+\.js$/.test(path))
+  || /^src\/(?:modules\/|http\/)?[a-z-]+\.js$/.test(path)
 
 test('npm 安装包包含工作台、编辑器、技能和说明，仅分发运行文件', () => {
   for (const path of required) assert.ok(files.includes(path), '安装包缺少 ' + path)

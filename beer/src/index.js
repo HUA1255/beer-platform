@@ -7,6 +7,7 @@ import { registerTools } from './tools.js'
 import { registerSkills } from './skills.js'
 import { startScheduleAutomation } from './schedule-automation.js'
 import { startManagedReceiving } from './modules/managed-tasks.js'
+import { startDevWebUrl } from './dev-web-url.js'
 
 
 export const name = 'beer'
@@ -34,4 +35,5 @@ export function apply(ctx, config) {
   ctx.inject(['skills'], registerSkills)
   ctx.effect(() => startScheduleAutomation(context))
   ctx.effect(() => startManagedReceiving(context).stop)
+  ctx.effect(() => startDevWebUrl({ root: config.root, ctx }))
 }
